@@ -1,40 +1,34 @@
-# Intro to the Project: HIL FlatSat
+# FlatSat HIL Digital Twin — Project Kickoff
 
-Satellite systems rely on ground-station telemetry to monitor attitude, yet conventional intrusion detection methods struggle to catch attacks that mimic plausible sensor readings rather than producing obviously anomalous values. A spoofed telemetry stream that drifts slowly and stays within normal sensor bounds can slip right past a fixed-threshold detector — and by the time the drift is large enough to trip an alarm, the attacker has already had the run of the system.
+**Part 1 of a build log for GSDSEF 2027**
 
-This project develops and evaluates a **Hardware-in-the-Loop (HIL) testbed** — a spinning FlatSat platform equipped with a real IMU and magnetometer — to test whether a **physics-based digital twin** can detect spoofed attitude telemetry that conventional threshold detectors miss.
+## The idea
 
-## The core idea
+Satellites depend entirely on the telemetry they radio down to ground stations. If an attacker can spoof that telemetry convincingly enough, a ground station has no way of knowing the satellite is lying to it — unless something is independently checking whether the reported attitude is *physically plausible*.
 
-A ground station running in parallel computes a real-time prediction of expected attitude using:
+That's the core idea behind this project: build a **Hardware-in-the-Loop (HIL) testbed** — a small spinning satellite mockup (a "FlatSat") that streams real sensor data to a ground station, where a physics-based digital twin continuously predicts what the telemetry *should* look like. When the real data and the predicted data diverge by more than noise can explain, that's an intrusion.
 
-- **Euler's rotational equations of motion**
-- **Quaternion kinematics**
-- An **Extended Kalman Filter (EKF)** fusing gyroscope and magnetometer data
+## Research question
 
-The **residual** — the angular difference between what the physics model predicts and what the satellite reports — is the core detection signal. If reported telemetry stops matching the physics of how the satellite should actually be moving, the residual grows, even if the spoofed values look individually plausible.
+> Can a physics-based digital twin, using real-time attitude propagation and residual analysis, detect spoofed satellite telemetry more effectively than conventional threshold-based intrusion detection — and how does detection performance vary across different spoofing strategies?
 
-That residual is evaluated with two detectors:
+## The plan
 
-1. A **CUSUM (cumulative sum)** statistical detector, tuned to catch slow, sustained drift
-2. A secondary **Isolation Forest** machine learning classifier
+The FlatSat itself is a 20×15cm aluminum plate carrying:
+- An Arduino Mega 2560 as the main sensor-loop MCU
+- A GY-87 module (MPU-6050 IMU + HMC5883L magnetometer) for real attitude data
+- An HC-05 Bluetooth radio so the whole thing can spin freely, wireless
+- A 15000mAh power bank, because you can't run a USB cable to something that's rotating
 
-Both are compared against a **naive fixed-threshold baseline** to see how much the physics-model approach actually buys over the conventional method.
+Below it, a stationary base holds a NEMA 17 stepper motor and A4988 driver, spinning the plate at a controlled, repeatable rate — closer to real orbital attitude rates than it might sound, since most satellites in stable pointing mode barely move at all.
 
-## Attack modes under test
+On the ground station side, a Python pipeline reads the incoming telemetry, runs it through a physics engine (Euler's equations + quaternion kinematics), fuses it with an Extended Kalman Filter, and feeds the residual into two anomaly detectors — a CUSUM statistical test and an Isolation Forest classifier — to catch spoofed data.
 
-Three telemetry spoofing strategies were implemented:
+Three attack modes get tested against this pipeline: **static freeze** (replaying stale data), **smooth drift** (slowly rotating the reported attitude away from truth), and **replay** (looping a recorded window of old telemetry).
 
-- **Static freeze** — repeating stale data
-- **Smooth drift** — gradually rotating reported attitude away from truth
-- **Replay** — looping a recorded window of past telemetry
+## Timeline
 
-Across 30 randomized trials per attack mode, detection latency, false-positive rate, and ROC curves are being generated to quantify the performance gap between the physics-based approach and threshold detection.
+Parts hadn't arrived yet, hardware assembly hadn't started, but the software architecture was already clear enough to build the whole pipeline against a simulator first — sensor hardware would just be a drop-in replacement for a fake data source later. That decision ended up mattering a lot, which the next post gets into.
 
-## What I expect
-
-Smooth drift is the interesting case — it's specifically designed to stay within plausible sensor bounds at any single instant, which is exactly what a fixed-threshold detector is blind to. My hypothesis is that physics-model residual analysis will catch this kind of attack faster and more reliably than threshold detection, precisely because it's checking *consistency with physical motion* rather than just checking bounds.
-
-*(Results section to come once real experiment data is in.)*
-
-This is the first post in a series documenting the build — testbed design, EKF implementation, attack injection, and the eventual results.
+---
+*Next: [Building the Software Pipeline Before Any Hardware Existed](./02-software-pipeline.md)*
