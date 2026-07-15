@@ -9,6 +9,10 @@
 
 Two wires, swapped. `SPIN 30` typed into the serial console for what felt like the hundredth time that day. And this time — clean, smooth, genuine rotation. No vibration, no stall, no oscillating half-turn back and forth. Just a stepper motor doing exactly what a stepper motor is supposed to do.
 
+<video src="./Assets/IMG_5667.MOV" controls></video>
+
+*The actual moment — `SPIN 30` and, finally, smooth rotation with no stall or oscillation.*
+
 ## What the fix actually validated
 
 Pushing the speed up afterward wasn't just curiosity — it was a real stress test of everything that had been debugged up to that point:
