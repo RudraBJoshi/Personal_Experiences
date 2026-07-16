@@ -1,0 +1,8 @@
+# test.yaml
+path: /home/rudra/hailoconv   # Absolute path to your workspace
+train: images                 # Dummy placeholder to satisfy the error
+val: images                   # Pointing directly to your validation images directory
+
+nc: 1                         # Number of classes (your bike signs)
+names:
+  0: bike_sign
