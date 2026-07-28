@@ -40,9 +40,9 @@ None of it was wasted. Each fix was necessary even if none of them individually 
 
 ## What's next
 
-With sensor hardware wired, firmware flashed and calibrated, and the motor now spinning reliably and controllably from Python, the remaining work shifts from *"does the hardware work"* to *"does the detection pipeline hold up against real sensor noise and a real spinning platform"* — running the actual 30-trial experiment suite per attack mode, generating the ROC curves the original proposal promised, and finding out whether four months of physics engine and anomaly detector work, built entirely against a simulator, actually holds up against the real thing.
+The GY-87's pins still needed proper soldering before its readings could be trusted — a job set aside for later. In the meantime, with the motor now spinning reliably and controllably from Python, the next piece of the spinning platform to validate was the wireless telemetry link itself: getting the HC-05 talking cleanly, independent of whether the sensor behind it was ready yet. That link — baud rates, wiring, and a surprising amount of debugging that had nothing to do with what it initially looked like — turned into its own chapter.
 
-That's the next chapter.
+That's the next one.
 
 ---
 *Next: [Radio Saga — Baud Rate Mismatch](./10-radio-saga.md)*
