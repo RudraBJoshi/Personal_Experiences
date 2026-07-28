@@ -45,4 +45,4 @@ With sensor hardware wired, firmware flashed and calibrated, and the motor now s
 That's the next chapter.
 
 ---
-*[Back to Part 1: Project Kickoff](./01-project-kickoff.md)*
+*Next: [Radio Saga — Baud Rate Mismatch](./10-radio-saga.md)*
