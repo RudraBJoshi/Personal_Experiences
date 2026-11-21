@@ -1,75 +1,67 @@
-# The Magnetometer That Lied — Chasing a Dead Axis, and Working Around It
+# The Mentor's Data Set — Three Tests, Five Runs Each, and the Runs That Got Thrown Out
 
-**Part 15 of a build log for GSDSEF 2027**
+**Part 16 of a build log for GSDSEF 2027**
 
-## The symptom
+## What was asked for
 
-A magnetometer on a plate spinning about a vertical axis should trace a circle: as the plate turns, the two horizontal axes swing in a sine and a cosine of equal size. At a horizontal field of about 24 µT, that is roughly 260 counts on each axis.
+After calibration, the mentor wanted a data set that describes the sensor's behaviour without any attack involved: three tests, five runs each, with each sensor's three axes plotted against time.
 
-The data from a 4.89-turn run showed something different. On this mount the spin axis is the sensor's X axis, so the two horizontal axes are Y and Z. Y swung about **270 counts** at the spin frequency (0.085 Hz, as expected for 30 °/s). The other axis moved about **14 counts**, roughly 19 times too weak.
+1. **Static** — the plate sits still for 60 seconds.
+2. **Dynamic** — the plate turns at a constant 30 °/s.
+3. **Easing** — the plate runs at speed for about 10 seconds, then stops.
 
-## The first theory was wrong
+## The tooling
 
-With the motor off and the plate turned by hand, the chip had worked fine, with sensor Y swinging 579 and sensor Z 469 counts peak to peak. With the motor on, one axis died. That pattern points at the motor, so the first explanation was magnetic interference from the stepper's coils.
+Two scripts do the work. `characterize.py` drives the motor, records telemetry for each test, and saves one CSV per run plus a `meta.json` describing the settings. `plot_characterization.py` turns a folder of runs into six PNG charts and a `summary.csv`. The accelerometer is logged too, from the less frequent accelerometer packets, with a column recording how old each value is.
 
-It sounded right, and it was wrong. It is recorded in the notebook as the explanation "at the time", and a later entry marks it as corrected.
+Both were tested end to end on a simulated plate before they were run on the real one.
 
-## A test that fooled itself
+The same week, the motor driver's wiring moved onto an A4988/DRV8825 expansion board (November 14). The characterization on November 18 doubled as the check that the motor still behaved after that migration: the dynamic runs averaged 1.001 to 1.009 of the commanded speed.
 
-To separate the cases, `mag_ab_test.py` turned the plate by hand and then with the motor and compared the two horizontal axes. Its first verdict was "OK, ratio 1.28".
+## The results
 
-That verdict came from spikes. The test measured each axis by its raw peak-to-peak range, and one noisy spike makes a dead, jittery axis look as if it has a large swing. The test now measures a sine amplitude from the standard deviation, which a spike barely moves, and a regression test covers the case.
+**Static (plate still, 60 s):**
 
-With the fixed test, the verdict flipped:
+- gyro X bias about −0.11 °/s; Y and Z biases under 0.02 °/s
+- noise 0.04 to 0.047 °/s per axis
+- linear drift at most 0.017 °/min
+- packet rate 14.82 Hz, longest gap between packets 71 ms
 
-| Condition | Ratio | Verdict |
-|---|---|---|
-| Plate turned by hand | 5.93 | weak axis |
-| Plate turned by the motor | 5.52 | weak axis |
+**Dynamic (steady 30 °/s, 60 s):**
 
-The same weak axis appeared with the motor off. It was not the motor.
+- steady mean 30.02 to 30.27 °/s, which is 1.001 to 1.009 of the command
+- scatter 1.2 to 1.6 °/s (standard deviation)
+- 95% of the speed reached in 0.3 to 0.5 s
+- a ripple near 6.5 Hz of about 1 °/s
 
-## Taking the flight firmware out of the picture
+**Easing (stop from speed):**
 
-Hand-turning had already ruled out the motor. To rule out the firmware, a separate standalone sketch talked to the HMC5883L directly and ran the chip's own self-test, which applies a known internal field and checks the response. The expected reading is 243 to 575 counts.
+- below half speed in 0.2 to 0.3 s, through zero after 0.3 to 0.4 s
+- the lowest reading is −18.4 to −23.6 °/s at about 0.6 s, so the plate swings back the other way after the stop
+- settled to within 1.5 °/s after 0.87 to 1.14 s
 
-| Axis | Self-test | Result |
-|---|---|---|
-| X | 443 | pass |
-| Y | 435 | pass |
-| Z | 168 | **fail** |
+## The runs that were thrown out
 
-On a still plate the noise was about ±1 count on X and Y and about ±30 on Z. A fit of Z against rotation gave an amplitude of 2.6 to 6 counts, against about 300 for Y.
+Not every run was usable. Static runs 1 to 3 of the first recording and dynamic runs 1 and 2 were excluded. Run 3 of the static test had about twice the noise of its neighbours, which pointed at a loose connector. Those runs were re-recorded in later sessions, and the clean set was assembled from the good runs of both recordings. The excluded runs stay out of every number above, and the clean sets are listed by folder name in the project notebook so anyone can check.
 
-The conclusion was a **faulty Z channel in the chip itself**. It shows the same behaviour by hand, with the motor, and outside the flight firmware. The earlier "interference" explanation was wrong. (After the self-test, the Mega's flight firmware had to be reflashed, because the self-test sketch had replaced it.)
+Leaving bad runs out is only honest if the reason is written down, so the reason is recorded next to the data.
 
-No replacement board was available.
+## Three limits, stated plainly
 
-## Why software can't just correct it
+**The packet rate.** The radio link runs at 9600 baud, which is 960 bytes per second. A 46-byte attitude packet means a ceiling of about 21 packets per second, and the measured rate is 14.8 Hz. The mentor and the student decided to accept 14.8 Hz as a limitation and not change the baud rate or the firmware. It also sets the Nyquist frequency at 7.4 Hz: anything faster than that in the sensor noise aliases down into the data.
 
-The obvious fix for a distorted circle is to stretch the weak axis back into shape. That multiplies the noise by the same factor, about 19 times here, and with an axis that doesn't respond at all there is no ellipse to fit in the first place. An offset or gain correction repairs a shifted or scaled signal, and this signal is missing.
+**The ripple.** The 6.5 Hz ripple in the dynamic runs sits just under the Nyquist frequency. Its cause is not confirmed. One possibility is aliased vibration from the stepper. It is filed as an open item.
 
-## The workaround: a "virtual Z"
+**The rebound.** After a stop, the plate swings back about 20 °/s in reverse for about a second. This behaviour predates the calibration work and doesn't affect it. It is accepted as a known characteristic, and it is taken into account when setting detector thresholds. The earlier idea of lowering the Nano's deceleration was dropped.
 
-The remaining axis, Y, still carries half of the information. Once its offset is removed, the horizontal field has a fixed size H, so
-
-Z² + Y² = H²
-
-gives the size of Z from Y alone. The sign has to come from somewhere else, and it comes from the rotation direction: whether Y is rising or falling, together with the known spin sense, says which side of the circle the plate is on.
-
-How well does it work, measured against the gyro angle while the plate turns?
-
-- Virtual Z: **16° RMS** error (median **6.5°**)
-- The dead Z used as-is: **57° RMS**
-
-At rest it cannot work. The same Y reading fits two headings, a mirror ambiguity, and the error there is 107° RMS. The result is honest about what it is: a heading rebuilt from one working axis, not a working magnetometer. It is also ill-conditioned near the peaks of the sine, where a small change in Y is a large change in angle.
+One more consequence of the Nano's fixed ramp of 800 steps/s² (90 °/s²): easing from 30 °/s takes only about 0.33 s, which is about 5 packets at 15 Hz. The easing test sees a short event.
 
 ## What this stage taught
 
-- **A plausible explanation is not a diagnosis.** "The motor interferes" fit the symptom and was wrong. Three tests (by hand, by motor, standalone) were needed to separate the possibilities.
-- **Check that the test can fail.** The ratio test passed a dead axis until its method was changed.
-- **Say what a workaround is.** The virtual Z carries no information beyond Y, and anything that relies on it should say so.
+- **Characterize before you attack.** Every detection threshold later in the project has to be measured against these clean numbers.
+- **Write down why runs were excluded.** A cleaned data set with no stated reason is just a data set that agrees with the author.
+- **Name the limits.** The packet rate, the ripple and the rebound are each one sentence in the write-up, and none of them is a surprise to a judge.
 
 ## What's next
 
-The detector so far only compares the gyro with an attitude that is itself built from the gyro. A second, independent sensor is exactly what that needs, and one working magnetometer axis is enough to build a cross-check.
+The numbers describe a clean sensor. The next step is to build software that notices when the sensor stops being clean, and that cross-checks one sensor against another instead of against itself.

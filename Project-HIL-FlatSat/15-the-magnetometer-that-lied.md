@@ -1,74 +1,75 @@
-# Calibration Day — Four Wrong Numbers and One Right One
+# The Magnetometer That Lied — Chasing a Dead Axis, and Working Around It
 
-**Part 14 of a build log for GSDSEF 2027**
+**Part 15 of a build log for GSDSEF 2027**
 
-## Assembly is done, so now the numbers have to be true
+## The symptom
 
-Part 13 ended with a plan: hand-turn the plate, run the mount calibration, then do the first closed-loop test. On November 11 that plan turned into a long day of finding out how many of the sensor's numbers were wrong. Each one looked reasonable until it was checked against something physical.
+A magnetometer on a plate spinning about a vertical axis should trace a circle: as the plate turns, the two horizontal axes swing in a sine and a cosine of equal size. At a horizontal field of about 24 µT, that is roughly 260 counts on each axis.
 
-## Wrong number 1: the gyro was off by a factor of 8
+The data from a 4.89-turn run showed something different. On this mount the spin axis is the sensor's X axis, so the two horizontal axes are Y and Z. Y swung about **270 counts** at the spin frequency (0.085 Hz, as expected for 30 °/s). The other axis moved about **14 counts**, roughly 19 times too weak.
 
-The MPU-6050 reports rotation as raw register counts, and the counts only mean something once they are divided by the chip's sensitivity. The old firmware divided by 131 counts per degree per second, which is the value for the chip's slowest range (±250 °/s). But the library's DMP start-up quietly switches the chip to its fastest range (±2000 °/s), where the sensitivity is 16.4 counts per degree per second.
+## The first theory was wrong
 
-131 ÷ 16.4 = 8.0. Every rotation rate the plate reported was 8 times too small.
+With the motor off and the plate turned by hand, the chip had worked fine, with sensor Y swinging 579 and sensor Z 469 counts peak to peak. With the motor on, one axis died. That pattern points at the motor, so the first explanation was magnetic interference from the stepper's coils.
 
-The fix is not a bigger constant. The firmware now reads the chip's live full-scale setting and picks the right sensitivity from it, so the number can't silently go stale again. It also reads the raw gyro registers directly instead of going through the DMP's own gyro handling.
+It sounded right, and it was wrong. It is recorded in the notebook as the explanation "at the time", and a later entry marks it as corrected.
 
-## Wrong number 2: the attitude that drifted, and two wrong guesses about why
+## A test that fooled itself
 
-The reported attitude drifted even when it shouldn't have. Two explanations were tried first and neither held up.
+To separate the cases, `mag_ab_test.py` turned the plate by hand and then with the motor and compared the two horizontal axes. Its first verdict was "OK, ratio 1.28".
 
-The real cause was the accelerometer. Its stored calibration assumed the board was lying flat. The IMU stands upright on its bracket, so the accelerometer reported a false "Z is up", and the tilt correction that uses it kept fighting the gyro.
+That verdict came from spikes. The test measured each axis by its raw peak-to-peak range, and one noisy spike makes a dead, jittery axis look as if it has a large swing. The test now measures a sine amplitude from the standard deviation, which a spike barely moves, and a regression test covers the case.
 
-The way this was settled is worth remembering: instead of guessing again, the observed trajectory was simulated on the laptop with the accelerometer correction switched on and off.
+With the fixed test, the verdict flipped:
 
-- Correction on: only **148°** of a **1800°** rotation was tracked.
-- Correction off: **1799.8°** of 1800° tracked.
-
-So the attitude is now pure gyro integration (both correction gains set to zero). The accelerometer has to be recalibrated in its real mounting before the tilt correction is ever turned back on.
-
-## Wrong number 3: the stale telemetry
-
-While testing the closed-loop controller, the host saw 0.0 °/s while the plate was clearly turning. The cause was in the serial reader: it blocked on every empty poll, so data sat in the buffer and was read late.
-
-The fix parses whatever is already buffered first and only then waits. A regression test fills the buffer with 40 packets: before the fix it took **3.01 s** to read them, and after the fix it is near-instant.
-
-## The mount calibration finally has a number
-
-`calibrate_mount.py` (Part 13) was run with the plate turned by hand. The spin axis in the sensor's own frame came out as roughly **−X**, which fits an IMU standing on its bracket. The correction was saved as a quaternion in `mount_calibration.json`, and every script now loads it automatically. No reflash was needed.
-
-## Gyro bias at rest
-
-With the plate still for 60 seconds:
-
-- Z bias: **−0.049 °/s**
-- noise: about **0.04 °/s**
-- drift: about **−2.9 °/min**, steady
-
-At 0.05 °/s the bias is small enough to ignore over a normal run.
-
-## The right number: spin-rate truth
-
-This was the check that mattered most, because it compares the sensor against the real world instead of against another sensor. The stepper was commanded to make exactly **10 turns** at 30 °/s. The number of turns was confirmed independently by eye and on video.
-
-| Test | Turns the gyro counted | Ratio |
+| Condition | Ratio | Verdict |
 |---|---|---|
-| 30 °/s | 9.87 | 0.987 |
-| 60 °/s | 9.83 | 0.983 |
+| Plate turned by hand | 5.93 | weak axis |
+| Plate turned by the motor | 5.52 | weak axis |
 
-The gyro read about 1.5% low at both speeds. Because the error is the same at both speeds, it is a scale error and not a bias, and it falls inside the chip's ±3% datasheet tolerance. The fix is a single calibration factor of **1.015**, applied in the firmware before the attitude update so the reported rate and the integrated attitude are both corrected.
+The same weak axis appeared with the motor off. It was not the motor.
 
-After the reflash the same test counted **10.01 turns** (ratio 1.001). A closed-loop run at 30 °/s then held a mean of −29.5 °/s over 20 updates, with the direction sign picked up automatically.
+## Taking the flight firmware out of the picture
 
-<!-- photo: the plate with a strip of tape on the shaft for counting turns -->
+Hand-turning had already ruled out the motor. To rule out the firmware, a separate standalone sketch talked to the HMC5883L directly and ran the chip's own self-test, which applies a known internal field and checks the response. The expected reading is 243 to 575 counts.
 
-## What this day taught
+| Axis | Self-test | Result |
+|---|---|---|
+| X | 443 | pass |
+| Y | 435 | pass |
+| Z | 168 | **fail** |
 
-- **A units error can hide for a long time** because the numbers it produces look plausible. A gyro that reads 8 times low still reads *something*.
-- **Simulate the suspicion.** Replaying the observed motion on the laptop settled in minutes what two rounds of guessing had not.
-- **Check the sensor against the physical world**, not just against other sensors. The tape mark on the shaft is what made the 1.5% visible.
-- **Write down what was wrong too.** The two wrong guesses about the drift are part of the record.
+On a still plate the noise was about ±1 count on X and Y and about ±30 on Z. A fit of Z against rotation gave an amplitude of 2.6 to 6 counts, against about 300 for Y.
+
+The conclusion was a **faulty Z channel in the chip itself**. It shows the same behaviour by hand, with the motor, and outside the flight firmware. The earlier "interference" explanation was wrong. (After the self-test, the Mega's flight firmware had to be reflashed, because the self-test sketch had replaced it.)
+
+No replacement board was available.
+
+## Why software can't just correct it
+
+The obvious fix for a distorted circle is to stretch the weak axis back into shape. That multiplies the noise by the same factor, about 19 times here, and with an axis that doesn't respond at all there is no ellipse to fit in the first place. An offset or gain correction repairs a shifted or scaled signal, and this signal is missing.
+
+## The workaround: a "virtual Z"
+
+The remaining axis, Y, still carries half of the information. Once its offset is removed, the horizontal field has a fixed size H, so
+
+Z² + Y² = H²
+
+gives the size of Z from Y alone. The sign has to come from somewhere else, and it comes from the rotation direction: whether Y is rising or falling, together with the known spin sense, says which side of the circle the plate is on.
+
+How well does it work, measured against the gyro angle while the plate turns?
+
+- Virtual Z: **16° RMS** error (median **6.5°**)
+- The dead Z used as-is: **57° RMS**
+
+At rest it cannot work. The same Y reading fits two headings, a mirror ambiguity, and the error there is 107° RMS. The result is honest about what it is: a heading rebuilt from one working axis, not a working magnetometer. It is also ill-conditioned near the peaks of the sine, where a small change in Y is a large change in angle.
+
+## What this stage taught
+
+- **A plausible explanation is not a diagnosis.** "The motor interferes" fit the symptom and was wrong. Three tests (by hand, by motor, standalone) were needed to separate the possibilities.
+- **Check that the test can fail.** The ratio test passed a dead axis until its method was changed.
+- **Say what a workaround is.** The virtual Z carries no information beyond Y, and anything that relies on it should say so.
 
 ## What's next
 
-One more number didn't add up. With the motor spinning, one magnetometer axis was swinging by about 270 counts while the other barely moved. That is the next part.
+The detector so far only compares the gyro with an attitude that is itself built from the gyro. A second, independent sensor is exactly what that needs, and one working magnetometer axis is enough to build a cross-check.
