@@ -1,48 +1,42 @@
-# It Works — Smooth Rotation From 30°/s to 450°/s
+# The Stepper Motor Saga, Part Two — Vibration Is Not the Same As Broken
 
-**Part 9 of a build log for GSDSEF 2027**
+**Part 8 of a build log for GSDSEF 2027**
 
-![The FlatSat rig fully wired: NEMA 17 stepper motor, breadboard, and Arduino sensor loop](./Assets/IMG_5669.jpeg)
-*The full rig, mid-debug — motor up top, breadboard and Arduino down where the sensor and driver wiring come together.*
+## Power was flowing. The motor still wasn't spinning.
 
-## The moment
+With the wiring fixed and a fresh A4988 in place, the firmware reported everything correctly — `OK SPIN 30.000` came back from the serial console exactly as expected. And the motor did *something*. It just wasn't rotation. It vibrated in place.
 
-Two wires, swapped. `SPIN 30` typed into the serial console for what felt like the hundredth time that day. And this time — clean, smooth, genuine rotation. No vibration, no stall, no oscillating half-turn back and forth. Just a stepper motor doing exactly what a stepper motor is supposed to do.
+This is where the debugging got genuinely interesting, because "vibrates but doesn't turn" has several completely different root causes, and they don't look distinguishable from the outside.
 
-▶ [Watch: the actual moment](./Assets/IMG_5667.mp4) — `SPIN 360` and, finally, smooth rotation with no stall or oscillation.
+## Ruling things out, one at a time
 
-## What the fix actually validated
+**Not a firmware bug.** `STATUS` responded correctly at every step, `SPIN` commands were acknowledged, ENABLE was measurably toggling low when spinning was requested (confirmed with a multimeter, after first ruling out that the multimeter itself was giving unreliable readings — it briefly wasn't, adding a whole side-quest of "is this 0V real or is my meter lying to me").
 
-Pushing the speed up afterward wasn't just curiosity — it was a real stress test of everything that had been debugged up to that point:
+**Not the current-limit potentiometer, at least not primarily.** The A4988's VR1 trim pot sets the maximum coil current, and it's genuinely important to get right — too low and the motor doesn't have enough torque to move; too high and things overheat. Without a reliable multimeter reading available for a while, this got tuned empirically instead: start turned fully down, increase in small increments, testing between each adjustment. That's a legitimate, if less precise, approach when precision measurement tools aren't cooperating.
 
-- **30°/s** — the actual target rate for the FlatSat experiments, running clean
-- **Up through 450°/s** — the firmware's configured safety ceiling, reached with no stalling at all
+**Not exactly what it first looked like at high speed, either.** At higher commanded speeds (100+ deg/s), the *original* firmware jumped straight to the target speed with no ramp-up at all — real physical motors can't do that, and the result was a stall that looked superficially similar to the low-speed vibration. That got fixed by switching from AccelStepper's `runSpeed()` (instant speed, no ramping) to `moveTo()` + `run()` (which respects a configured acceleration curve) — a real and necessary fix, but it turned out not to be the root cause of the *low-speed* vibration, which persisted even after the ramp was fixed.
 
-That range mattering is worth spelling out: real satellites in stable, nominal attitude-hold rarely move anywhere near this fast — 30°/s is already a physically generous rate for what this testbed is meant to represent. Confirming smooth operation *well* above that target wasn't about needing the extra speed; it was about confirming there was genuine torque margin left over, meaning the actual operating point (30°/s) sits nowhere near the edge of what the motor and driver can reliably sustain.
+**Not the smoothing capacitor.** At one point, worth checking: could the 100µF capacitor across VMOT/GND somehow be interfering? No — a capacitor of that size physically can't absorb or redirect the sustained current meant for a motor coil; its only job is smoothing microsecond-scale voltage spikes during switching. Confirmed it wasn't damaged (no bulging, no residue, correct polarity), and moved on.
 
-![Breadboard wiring feeding the Arduino sensor loop, driver control lines routed in from the top](./Assets/IMG_5670.jpeg)
-*The breadboard side of the setup — this is what was staring back during every speed test from 30°/s up through the 450°/s ceiling.*
+## The actual answer: two wires from two different coils, wired together as if they were one
 
-## One remaining oddity, filed as a known limitation rather than a bug
+A NEMA 17 stepper has two independent coils, and the driver needs each coil's two wires connected to the correct matched A+/A- or B+/B- pin pair. Get that pairing wrong — connect one wire from Coil A together with one wire from Coil B, as if they were a matched pair — and the motor's magnetic field sequence becomes internally inconsistent. Instead of being pulled progressively forward, the rotor gets yanked toward one position, then another, in a way that produces exactly the vibration observed: energy going into the motor, current clearly flowing, but no net rotation.
 
-After stopping from a high commanded speed, the motor occasionally reversed a few degrees before settling, rather than stopping cleanly in place. That behavior traces to something inherent in open-loop stepper control rather than a wiring or firmware defect: AccelStepper tracks *commanded* position internally, but if the motor briefly lost synchronization at any point during a near-limit run, the internal position counter and the physical shaft position can drift apart by a few steps. When a stop command tells the motor to return to "where the library thinks it currently is," a small correction gets issued — occasionally in the reverse direction.
+The motor's product datasheet (17HE19-2004S) listed the wire-to-coil mapping as Black+Blue for one coil and Green+Red for the other — which contradicted the naive assumption (Black+Green, Blue+Red) based on how the four wires happened to be *physically adjacent* in the connector housing. Wire order in a connector reflects however the coils happen to route out of the motor casing during manufacturing — it has no obligation to be intuitive, and datasheets exist specifically because this trips people up constantly.
 
-For actual experiments running at 30°/s, well inside the motor's margin, this kind of step loss essentially doesn't happen. Worth a line in the write-up as a known characteristic of open-loop stepper systems (versus closed-loop systems with an encoder, which don't have this issue) — but not something that needed fixing for the actual science being done here.
+The only way to be certain, rather than trusting either the datasheet or a visual guess, was a multimeter set to resistance mode, testing all six possible pairs among the four wires. Two pairs read a low, consistent resistance (matching the motor's rated ~1.3Ω per phase) — those are the real coil pairs. The other four combinations read open/infinite, confirming no direct path exists between wires on different coils.
 
-## The tally, for the record
+That test confirmed the datasheet exactly: Black+Blue, Green+Red — not Black+Green, Blue+Red as the connector's physical wire order had suggested.
 
-By the time the motor was reliably spinning, the debugging trail included: a breadboard current limit discovered by smell, a reverse-polarity incident, a VDD/GND/MS1 confusion, an Arduino stuck cycling through DFU mode, an acceleration-ramp bug in the stepper firmware, a multimeter that turned out to be unreliable at exactly the wrong moment, and — the actual root cause the entire time — two motor wires from two different coils, physically adjacent in their connector but electrically unrelated.
+## One swap, and it just worked
 
-![Hand-wiring the A4988 driver board, tracing which of the motor's four bare wires actually belonged together](./Assets/IMG_5671.jpeg)
-*The A4988 driver, mid-rewire — this is the board where the real root cause turned out to be two wires from different coils sitting right next to each other in the connector.*
+Since the four wires were on jumper leads rather than locked into a sealed connector, the fix was simply swapping which A4988 pins two of the wires landed on — no soldering, no cutting into housings, just moving two jumper ends. `SPIN 30` afterward produced smooth, genuine rotation for the first time in the entire debugging session.
 
-None of it was wasted. Each fix was necessary even if none of them individually was sufficient, and the actual resolution came from doing what should probably have been the very first step: putting a multimeter directly on the motor's four bare wires and measuring, rather than trusting any assumption about which ones belonged together.
+## The retrospective lesson
 
-## What's next
+Every earlier fix in this saga — the breadboard current issue, the reverse polarity, VDD vs GND, the DFU mode quirk, the acceleration ramp — was a real, necessary fix. None of them were wasted effort. But none of them were *the* fix either. The actual root cause was sitting one level below all of it, in an assumption about wire pairing that looked completely reasonable (adjacent wires in a connector, surely paired together) and was simply wrong for this specific motor.
 
-The GY-87's pins still needed proper soldering before its readings could be trusted — a job set aside for later. In the meantime, with the motor now spinning reliably and controllably from Python, the next piece of the spinning platform to validate was the wireless telemetry link itself: getting the HC-05 talking cleanly, independent of whether the sensor behind it was ready yet. That link — baud rates, wiring, and a surprising amount of debugging that had nothing to do with what it initially looked like — turned into its own chapter.
-
-That's the next one.
+The tool that actually resolved it wasn't a more careful reading of documentation, or a cleverer firmware change — it was going back to first principles and measuring continuity directly with a multimeter, rather than trusting any external source (a mental model, a visual guess, even the datasheet, until it was independently confirmed) over a direct physical measurement of the actual hardware in hand.
 
 ---
-*Next: [Radio Saga — Baud Rate Mismatch](./10-radio-saga.md)*
+*Next: [It Works — Smooth Rotation From 30°/s to 450°/s](./09-it-works.md)*

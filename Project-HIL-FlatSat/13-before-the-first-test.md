@@ -1,54 +1,70 @@
-# Before the First Test — Calibrating by Data, and Catching a Runaway Before It Ran
+# Bracket, Foam, and a Breadboard That Quit — Mounting the Electronics
 
-**Part 13 of a build log for GSDSEF 2027**
+**Part 12 of a build log for GSDSEF 2027**
 
-## Assembly is done
+## Getting the IMU away from the motor
 
-The FlatSat is built: acrylic plate on bearings, motor driving it through collars, the Mega, the radio, the IMU on its bracket, a 9V battery, and a breakout board for the logic wiring. Every subsystem works on its own. The stepper turns smoothly, the radio link delivers clean packets, and the IMU streams real quaternion and gyro data.
+A stepper motor is a magnet with coils. The magnetometer on the GY-87 reads magnetic fields, so the IMU needs to sit well away from the motor. The target was at least 6-7 inches. Putting it on a bracket at a corner of the 10" × 8" plate does that: about 5.7 inches sideways from the shaft, plus height, plus the motor body sitting below the plate, which works out to roughly 7 inches of real distance.
 
-Before putting the pieces into a live closed-loop run, three problems showed up in review that were far cheaper to catch on paper than on a spinning plate.
+Eddy currents stopped being a factor once the plate became acrylic, but the motor's own magnet and coil fields are still there, and distance is the only thing that fixes that.
 
-## Problem 1: nobody knows which way the IMU is pointing
+## The L-shaped bracket
 
-The IMU stands upright on a bracket, so its axes don't line up with the plate's spin axis. An earlier fix in the firmware assumed a different orientation (pins to the side), and it was only a guess.
+The bracket is polycarbonate, cut from a standard 8" × 10" sheet (about 0.1 inch thick). The process:
 
-The fix replaces the guess with a measurement, done on the laptop instead of in firmware. A new script, `calibrate_mount.py`, records the gyro for about 12 seconds while the plate is turned by hand. Because the plate turns about one axis, the gyro vector points along that axis the whole time. The principal direction of the gyro samples gives the spin axis in the sensor's own frame, and a rotation that maps that axis to Z is saved to `mount_calibration.json`. Every later script loads it automatically. No reflashing of the Mega is needed, and it works whatever the firmware already does, because it measures the data as it arrives.
+1. Measure and mark two pieces: an upright (the "arm") and a foot.
+2. Cut both out with a hand drill. The edges came out uneven.
+3. The uneven edges turned out to be useful. The upright has a slot and the foot passes through it, and the rough edges made the joint lock together by friction.
+4. Fasten the foot to the plate first with **one nylon screw and a nut**, through a hole drilled in the plate.
+5. Glue the upright to the foot with **cyanoacrylate (super glue)**.
 
-It also checks its own quality: if the motion wasn't clean (axis purity below 0.90, or going back and forth too much), it refuses to save.
+Epoxy would have filled gaps better, but cyanoacrylate was what got used. The slot and the rough edges gave the glue a decent mechanical lock to work with.
 
-## Problem 2: the controller could have sped up when it should have slowed down
+**Verdict at SPIN 30:** the bracket is pretty sturdy. It doesn't shift, and the IMU's mounting angle stays put. The one thing to watch is that a single screw leaves the foot free to twist slightly. If the mounting angle drifts over many runs, a second screw or a drop of glue at the foot's edge will stop it.
 
-The closed-loop controller compares the measured rotation rate with the target and adjusts the motor's speed. But "positive motor command" is just whichever way the wiring happens to spin, while the gyro's Z axis follows the right-hand rule. If those two disagree in sign, the controller sees the plate turning the wrong way, concludes it's too slow, and speeds the motor up, which makes the error larger. That's positive feedback. With the firmware's cap at 450 degrees per second, it would likely have run the plate up to that limit within about 20 seconds.
+<!-- photo: finished bracket on the plate -->
 
-The fix has three parts:
+## The IMU and the foam
 
-- **A direction probe.** The controller first spins the motor at the target for a few seconds with no feedback and measures which way the gyro reads. It sets its sign from that.
-- **A speed band.** The commanded speed can never leave a range from a quarter of the target to twice the target.
-- **A wrong-sign trip.** If the measurement points the wrong way for three updates in a row, the controller stops the motor and says so.
+The GY-87 sits on the upright with its pins pointing up and the jumper wires coming off the top. It sits on a piece of white foam, with a hole punched through the foam, and the board is **screwed onto the arm** through that hole. All the hardware in the build is nylon, so there's nothing ferromagnetic anywhere near the magnetometer.
 
-It also refuses to run at all if telemetry stops or if the plate isn't turning during the probe. Nine new tests cover this with simulated plants (normal, reversed gyro, lossy motor, dead motor, dead telemetry, forced wrong sign, weak motor, negative target, zero target). To make sure the tests could actually fail, the code was broken on purpose three ways (probe disabled, watchdog off, clamp removed), and each break was caught by a test. With the clamp removed, the simulated command ran away to over 100 degrees per second.
+One worry going in: soft foam under an IMU lets the board move relative to the plate, which would add lag and noise. The bracket itself stays steady at 30 degrees per second, and a gentle fingertip press on the board is the quick check for the foam.
 
-## Problem 3: no way to tell where a motor fault is
+<!-- photo: IMU on the foam, screwed to the arm -->
 
-When the stepper didn't behave, the only tools were guesswork and a multimeter. The Nano sketch now has built-in diagnostics for the Serial Monitor:
+## The Arduino
 
-- **`TEST`** runs the full guided sequence and prints a table of symptom to likely fault.
-- **`HOLD`** energizes the coils for six seconds with no stepping, so a hand test shows whether the driver has power, a working ENABLE line, and connected coils.
-- **`STEPTEST`** turns exactly one revolution forward and back, so a tape mark on the shaft shows lost steps.
-- **`PINTEST`** holds each control pin high and low for four seconds each, so a meter can check the voltage right at the driver.
-- **`DIAG`** prints the pin levels and position.
+The Mega lies on a piece of foam, with holes punched in the foam to line up with the four mounting holes in the plate. Four nylon screws hold it down. The foam resists as the screws go in, which holds the board tightly and keeps it from rocking.
 
-The limits are honest ones: the Nano has no feedback from the driver or the motor, so these tests make faults easy to see but can't detect them on their own.
+## Battery pack to 9V
 
-The first run of `TEST` showed a shaft that was free during `HOLD`, which sent the debugging to the signal path, where the D4 continuity failure turned up (see Part 12). The exact cause of that free shaft was never pinned down; after the breakout-board rewire, the motor ran correctly.
+The plate originally carried a 15000 mAh power bank, which is heavy and bulky. It was replaced with a **9V battery through the Mega's barrel jack**, which feeds the Mega's onboard regulator (rated for 7-12 V).
 
-## The test count
+The power source sits on the opposite side of the plate from the bracket, which helps balance it. The HC-05 radio is taped to the plate.
 
-All 41 tests pass: 9 for the serial bridge, 7 for the physics, 7 for the detector, 9 for the mount calibration, and 9 for the closed-loop controller. None of that substitutes for the real test, but it means the real test is about the hardware and not about the code.
+Trade-offs worth recording:
 
-## What's next
+- **Battery life:** a 9V alkaline has only a few hundred mAh, so a run is limited to a couple of hours at best, and the voltage sags as it drains. Below about 6.5 V the Mega's 5 V rail can dip and reset the board. A fresh battery per session is the rule.
+- **Steel case:** the 9V's steel can adds a small fixed magnetic offset at the compass. It is on the far side of the plate from the IMU, so it should be minor, but the magnetometer readings are worth watching.
+- **Mass:** estimated total spinning mass dropped from roughly 0.75 kg to roughly 0.5 kg, which makes the counterweight smaller or unnecessary.
 
-1. Hand-turn the plate to confirm nothing rubs.
-2. Run `calibrate_mount.py` with the motor off.
-3. Run the first closed-loop test at 30 degrees per second, bounded to 20 updates.
-4. Run the attack-detection experiments with real telemetry.
+## The breadboard gives up
+
+The breadboard setup that had carried the logic wiring through the whole stepper saga **broke**. The cause was never worked out, and nobody went looking: when a part is that unreliable, replacing it is faster than diagnosing it.
+
+The board did have a history, though. Back in Part 7, it was the first surprise of the stepper saga: its internal contacts are rated for roughly 1 A, the A4988 can push up to 2 A, and the overload announced itself with a burning smell. The high-current wiring (VMOT, motor ground, and the coil wires) was moved off the breadboard after that. Whether that early overload left some of its contacts worn is a reasonable suspicion, but it is only a suspicion.
+
+The replacement is a **Nano breakout board**, wired with **WAGO connectors**. The external 12 V supply for the motor driver is unchanged and still goes through WAGOs as before.
+
+This also very likely explains an earlier puzzle. While debugging the motor, a continuity test found that D4 (the driver's ENABLE line) had no contact while its neighbors, D3 and D5, were fine. The ENABLE wire was moved to D5 as a workaround, and after the breakout board went in, it moved back to D4 and has worked ever since. The most likely cause was a worn contact in the breadboard, though that was never proven.
+
+<!-- photo: Nano on breakout board with WAGOs -->
+
+## What this stage taught
+
+- **Foam is a good mount for the Mega and a risky one for an IMU.** It needs to be checked, not assumed.
+- **Rough edges can help a joint.** The uneven cuts locked the slot and foot together.
+- **When hardware flakes out, swap it.** A breadboard that made a signal line unreliable cost more time as a mystery than it would have as a replacement.
+- **A battery swap changes more than the battery.** Mass, balance, runtime, and magnetic surroundings all moved with it.
+
+Next: before the first live test, a round of software hardening.

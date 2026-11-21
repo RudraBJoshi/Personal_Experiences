@@ -1,40 +1,69 @@
-# A Rigorous Bug Audit — 15 Bugs, All Fixed
+# Building the Software Pipeline Before Any Hardware Existed
 
-**Part 3 of a build log for GSDSEF 2027**
+**Part 2 of a build log for GSDSEF 2027**
 
-## Why audit code that's already passing tests?
+## Starting with the dependency graph, not the hardware
 
-Passing tests only prove the things you thought to test. Silent failures — a counter that never increments, a `reset()` that forgets to clear one field — don't fail loudly. They just quietly produce wrong numbers, which is worse than a crash, because a crash gets noticed.
+May was AP season, so the actual build didn't start until June — but that gap turned out to be useful, because it forced the question: *what's the true first dependency here?*
 
-So before trusting any of this pipeline for actual science-fair-grade experiments, every file got read end-to-end, line by line, looking specifically for the kind of bug that *wouldn't* show up in a normal test run.
+The answer wasn't the physics engine, or the attack injector, or even the serial bridge. It was the **packet schema** — the exact binary layout of the telemetry data. Every other piece of software (parser, physics engine, attack injector, Flask backend, even the Arduino firmware) is just a consumer of that schema. Get it wrong, and everything downstream needs rework.
 
-## What turned up
+## The packet format
 
-**Stale documentation.** The packet docstring still said "40 bytes" from an earlier draft of the schema — harmless on its own, but the kind of thing that causes real confusion later if anyone (including future-me) trusts the comment over the code.
+A 46-byte binary layout, little-endian, matching what the Arduino would eventually send:
 
-**Silent statistics.** `SerialBridge`'s corrupt-packet counter and discarded-byte counter were both wired up in the dataclass but never actually incremented anywhere in the streaming loop. The bridge could be silently eating corrupted packets for an entire experiment run and the stats would report a perfectly clean 0% corruption rate the whole time.
+```
+[0:4]   magic      : uint32  = 0xDEADBEEF   (sync word)
+[4:8]   timestamp  : uint32  (ms since boot)
+[8:24]  quaternion : float32 × 4  (w, x, y, z)
+[24:36] gyro       : float32 × 3  (rad/s)
+[36:42] mag        : int16  × 3   (raw counts)
+[42:46] crc        : uint32  (CRC-32 over bytes [0:42])
+```
 
-**Incomplete resets.** Both the EKF and the anomaly detector had `reset()` methods that didn't fully reset. The EKF's `reset()` cleared the quaternion state but left `_mag_ref` (the reference magnetic field vector) untouched — meaning a "fresh" EKF for a new experiment trial would silently carry over calibration from the *previous* trial. The anomaly detector's `reset()` cleared the CUSUM statistic but left the accumulated alert history sitting there, which would corrupt any per-trial metric that assumed a clean slate.
+The magic word matters more than it looks — it's what lets a parser resynchronize on a byte stream after any kind of corruption or misalignment, which is exactly what happens on a real serial connection.
 
-**A metric that measured the wrong thing.** `false_positive_rate` was actually computing *total alert rate* (triggered ÷ total), not false-positive rate (false alarms ÷ true negatives). Those numbers coincide only when there are zero true attacks in the window — which is exactly the condition under which nobody would have noticed the bug, since it was only ever exercised during clean-data testing.
+## The simulator: fake hardware that's honest about being fake
 
-**Off-by-one timing bugs in the attack injector.** The drift attack's very first packet passes through completely unmodified (there's no "previous timestamp" yet to compute an offset from) — but the stats code was still incrementing `packets_spoofed` for that packet. Small, but it meant per-mode packet accounting was wrong from packet one, every single trial.
+Since the actual IMU wouldn't arrive for weeks, the next piece was a software simulator that emits the *exact* byte stream a real Arduino would — same packet format, same rate, same CRC. Four motion profiles: idle, constant spin, tumble, and discrete stepped rotation.
 
-**A classic falsy-zero bug.** `if not self.stats.attack_start_ts:` looks reasonable until you remember that `0` is falsy in Python. If an attack started at exactly `t=0ms` (which happens constantly in a simulated environment), the check kept re-triggering as "not yet recorded" on every subsequent packet, continuously overwriting the actual attack start time until the timestamp finally ticked past zero. Fixed with an explicit sentinel flag instead of relying on truthiness.
+The trick was making the simulator's output indistinguishable, at the byte level, from real hardware. That meant when hardware eventually showed up, swapping it in was a one-line change — `SerialBridge.from_simulator(...)` becomes `SerialBridge.from_port(...)`, and nothing downstream needs to know the difference.
 
-**Wrong onset timing in the experiment harness.** This one was quietly serious. The 30-trial harness was supposed to inject each attack at a *randomized* onset between 1000–3000ms into the test phase — but the onset calculation used the raw random offset as an *absolute* timestamp, without accounting for the fact that the simulator's clock had already advanced through 300 training packets before the test phase even began. The randomization was essentially meaningless; attacks were triggering on the very first test packet almost every time, regardless of the intended onset delay.
+## The serial bridge
 
-**Latency computed against the wrong reference.** Detection latency was calculated as `first_alert_timestamp − onset_offset_ms`, but `onset_offset_ms` was the *relative* random offset, not the actual absolute time the attack began. Every latency number in every experiment would have been wrong by roughly the length of the training phase — off by seconds, not milliseconds, which for a system reporting latencies in tens or hundreds of milliseconds is a massive systematic error.
+This is the layer that turns raw bytes — from either a real port or the simulator — into clean `TelemetryPacket` objects. The interesting engineering problem here isn't the happy path, it's the *unhappy* path: what happens when a byte gets dropped, or corrupted, or the stream loses sync?
 
-**Training on the wrong distribution.** The main pipeline's `_train()` method hardcoded `motion="spin_z"` for generating clean training data, regardless of what motion profile the live pipeline was actually configured to use. If the pipeline were ever run with a different profile, the anomaly detector would be tuned against a distribution that didn't match what it would actually see in production.
+The bridge scans for the magic word to resynchronize, tracks corrupted-packet counts, tracks dropped-byte counts, and detects dropouts (gaps larger than expected between packets). All of this matters later, because a detection system that can't tell the difference between "the attacker spoofed this" and "the serial link glitched" isn't actually measuring what it claims to measure.
 
-**A flag that lied about training success.** `_trained` was set to `True` unconditionally after the training block ran — even in the (admittedly unlikely) case where the training loop produced zero residuals, which would leave the detector completely untrained while the rest of the system proceeded as if everything were fine.
+## Attack injector
 
-## The theme
+Sitting between the parser and the physics engine, this module intercepts packets and — depending on mode — either passes them through untouched or replaces them with something misleading:
 
-Almost none of these are exotic bugs. They're the boring, structural kind: a reset that doesn't reset everything, a counter that's declared but never touched, a timestamp comparison that assumes zero is never a valid value. Every one of them would have quietly corrupted real experimental results — wrong false-positive rates, wrong latency numbers, cross-contaminated state between trials — without ever throwing an error or failing a test.
+- **Freeze**: latch onto the first packet seen and repeat it forever, while letting the timestamp keep advancing (an attacker who freezes the clock too is trivially caught; a smarter one doesn't)
+- **Drift**: accumulate a small rotation offset every timestep, slowly rotating the reported attitude away from the truth, while zeroing the gyro so the *reported* motion looks consistent with the *reported* attitude — internally consistent, but wrong
+- **Replay**: record a window of real packets, then loop them once the recording buffer fills
 
-23 tests, all still green after every fix. But the tests were never going to catch these on their own; they only caught them once someone went looking specifically for what a test *wouldn't* catch.
+## Physics engine: the actual digital twin
+
+This is the heart of the whole project. It propagates expected attitude using:
+
+- **Euler's rotational equations**: `I·ω̇ = −ω × (I·ω) + τ`
+- **Quaternion kinematics**: `q̇ = J(q)·ω`, where `J(q)` is a 4×3 Jacobian mapping angular velocity into quaternion rate
+- **Exact integration**: rather than numerically integrating with RK4 (which introduces small errors even when done correctly), the engine uses the closed-form matrix exponential solution for constant angular velocity over one timestep — exact, and cheaper to compute
+
+At every incoming packet, the engine predicts what the attitude *should* be, compares it to what was *reported*, and the angular distance between those two quaternions becomes the residual — the core detection signal for everything downstream.
+
+## EKF, detector, and the Flask dashboard
+
+An Extended Kalman Filter fuses gyroscope (prediction step) and magnetometer (update step) into a smoothed attitude estimate, reducing sensor noise before it ever reaches the physics engine.
+
+Detection runs two parallel checks: a **CUSUM** statistic (`Sₙ = max(0, Sₙ₋₁ + residual − k)`, alerting when it crosses a tuned threshold) and a secondary **Isolation Forest** classifier trained on clean residual data. An alert fires if either one trips.
+
+All of this streams live to a Flask-SocketIO dashboard — quaternion readout, CUSUM bar, attack-mode selector, red alert banner — built and tested entirely against the simulator, weeks before any hardware existed.
+
+## What this bought
+
+By the time actual parts started arriving, roughly four months of planned software work was already done — tested, with a 23-test suite passing, running entirely on simulated data. The delay in parts arriving barely mattered, because there was nothing left for the software timeline to wait on.
 
 ---
-*Next: [The Jacobian, the ½ Factor, and Getting the Math Actually Right](./04-jacobian-review.md)*
+*Next: [A Rigorous Bug Audit — 15 Bugs, All Fixed](./03-bug-audit.md)*

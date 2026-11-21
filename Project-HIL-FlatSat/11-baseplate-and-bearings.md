@@ -1,55 +1,68 @@
-# Building the Platform — An Acrylic Plate, a Pair of Bearings, and a Shaft That Finally Carries Something
+# The Radio Saga — Chasing Voltage Ghosts to Find a Baud Rate
 
-**Part 11 of a build log for GSDSEF 2027**
+**Part 10 of a build log for GSDSEF 2027**
 
-## The plan changes (again)
+## The setup that should have been simple
 
-The original baseplate was supposed to be aluminum. The sizing work had already been done: a 10" × 8" plate, big enough for the Arduino Mega and a 15000 mAh power bank with room to spare. Then the practical problem showed up. Aluminum sheet in that size was awkward to source at a sane shipping price, while a 10" × 8" sheet of acrylic was easy to get.
+Wiring the HC-05 itself was quick: VCC to 5V, GND to GND, TXD/RXD to a spare hardware UART on the Mega (Serial1, keeping USB free for debugging). Pairing over Bluetooth from Windows took a few tries and a full Bluetooth-stack restart, but eventually succeeded. Two COM ports showed up — one labeled "Incoming," one "Outgoing" — and from there it should have just been a matter of opening a terminal and watching data flow.
 
-So the plate became **acrylic, 10" × 8", about 0.22" thick** (sold as "1/4 inch" — real cast acrylic is usually a little under nominal).
+Instead, that's where the real debugging began.
 
-The swap had one pleasant side effect. Aluminum is non-magnetic, so it was never a serious problem for the magnetometer, but it is a conductor, which means spinning past a magnet field induces small eddy currents in it. Acrylic is an insulator. That whole category of worry is simply gone.
+## Garbage in, garbage out
 
-<!-- photo: bare acrylic plate -->
+The first real test — a simple echo, typing into a serial terminal and watching it come back — produced text like `Hel█l█o █Wo█rl█d█`. Readable enough to know *something* was working, corrupted enough to know it wasn't right.
 
-## Why 0.22" is enough
+The obvious first suspect, and a genuinely reasonable one: **voltage level mismatch**. The Mega's TX pin outputs a full 5V logic swing, while the HC-05's RXD input is a 3.3V part. Feed 5V into a 3.3V input long enough and, depending on the specific module, you risk either flaky communication or actual damage to the chip. This is a well-documented, real concern with HC-05 modules in general — plenty of tutorials and teardown analyses confirm it.
 
-Thin acrylic is flexible, and a plate that flexes will wobble. The rough numbers: stiffness scales with the cube of thickness, and acrylic's modulus is roughly 4% of aluminum's. At 1/8", the plate would have been far too floppy. At about 0.22" the estimated tip deflection under the load of the electronics is about 0.006 inch, which is nothing at 30 degrees per second. The plate weighs roughly 0.34 kg by estimate (a figure still worth confirming on a kitchen scale).
+So the debugging effort pointed there next.
 
-## Drilling by hand
+## A whole afternoon on diode topology
 
-No CNC for this part. The process was simple and low-tech:
+Without any resistors on hand, the instinct was to solve the voltage problem with parts already in the kit — a handful of 1N4148 signal diodes.
 
-1. Set the Arduino Mega on the plate where it should live.
-2. Mark each mounting hole through the board.
-3. Drill the marks with a hand drill.
+The first proposal: put a single diode in series, oriented so its forward voltage drop shaved 5V down toward something closer to 3.3V. Sound in principle — a forward-biased silicon diode drops roughly 0.6-0.7V, so a couple in series gets into the right neighborhood.
 
-The motor mounting holes got the same treatment: mark, then drill. One more hole went in for the bracket that carries the IMU (more on that in the next part).
+Then came a more elaborate counter-proposal: orient the diode the *other* way — cathode toward the Mega — reasoning that the HC-05's RXD pin had an internal pull-up resistor that would passively hold the line high, letting the diode act as a one-way "check valve" that only needed to pull the line low, not shift it. This is a real, valid circuit technique in general. The problem was the load-bearing assumption underneath it: does this specific pin actually have an internal pull-up?
 
-Acrylic is happy to be drilled slowly with light pressure, and unhappy about being hurried or over-tightened, which is worth remembering with every screw that goes into it.
+It didn't. A search turned up the manufacturer's own documentation stating plainly that the HC-05's RXD pin has no internal pull-up at all, and that a real circuit relying on this line needs one supplied externally if the driving side doesn't provide it. The whole cathode-toward-Mega theory rested on a feature that doesn't exist on this chip.
 
-<!-- photo: plate with the three sets of holes -->
+The next idea — a clamping diode shunting excess voltage off to the HC-05's own 3.3V rail rather than sitting in the main signal path — was cleaner in concept, until someone (correctly) pointed out that without a current-limiting resistor anywhere in that clamp path, a forward-biased diode presents very little resistance, and the Mega's pin driver could end up dumping more current into that 3.3V rail than either the pin driver or the HC-05's own regulator was rated to handle. A real risk, correctly caught before it got wired up.
 
-## Bearings and the shaft
+By the end of this stretch, a genuine search for "is there a trusted diode-only method for this" turned up a clear, consistent answer across every credible source: no. Every serious writeup on interfacing a 5V microcontroller with an HC-05 recommends the same thing — a simple two-resistor voltage divider, or a proper bidirectional level-shifter IC. Diodes, in any of the topologies tried, don't appear anywhere in the standard playbook for this specific problem.
 
-The original design called for a lazy susan bearing, a 4-inch square one, with the motor underneath. In practice, a **pair of small bearings worked better**, and the lazy susan never went into the build.
+## The test that should have settled it sooner
 
-The arrangement:
+Deciding not to spend more money on resistors, the fallback was to test empirically rather than theoretically: wire the HC-05's TXD and RXD together directly, bypassing the Mega entirely, and confirm the radio itself worked in a pure self-loop. It did — clean, no garbage at all. Good news, and a useful data point: the module itself was healthy.
 
-- One bearing sits on top of the plate, one underneath. **The plate is sandwiched between the two bearings.**
-- The motor shaft goes through the whole stack and into collars, which were tightened down onto it. That is what physically bolts the plate to the motor.
-- A small nut on the end of the shaft is tightened to hold the bearing stack in place.
+Then, switching from SoftwareSerial (bit-banged, software-timed) to the Mega's actual hardware Serial1 — reasoning that SoftwareSerial's known timing imprecision at higher baud rates might be a contributing factor — produced a *different* kind of corruption than before: characters doubling up, rather than random noise. Different symptom, still broken.
 
-This does two jobs at once. The bearings carry the weight and the sideways loads of the plate, so the motor shaft only has to deliver torque. And the collars make the drive connection rigid, with no slop between the motor turning and the plate turning, which matters a lot for a project whose whole point is comparing the measured rotation against a physics model.
+At this point the going theory was some combination of voltage marginality and residual timing sensitivity, with the actual fix still out of reach without a resistor kit.
 
-A rigid coupling like this puts any misalignment straight onto the motor's own bearings, so the check worth doing after tightening is simple: turn the plate by hand through a full rotation and feel for any drag or tick. The finished assembly does run: the plate turns under motor power at 30 degrees per second.
+## The test that actually mattered
 
-<!-- photo: bearing sandwich on the shaft, with the retaining nut -->
+The turning point came from isolating one variable that had been quietly inconsistent the whole time: **baud rate**. An earlier test at 9600 baud (the HC-05's textbook factory default) had actually produced *worse* garbage than 19200 — a result that got explained away as evidence the module must have been reconfigured to 19200 by whoever set it up before, and that assumption stuck for the rest of the session.
 
-## What this stage taught
+It was wrong. Once the firmware and the terminal were both explicitly set to 9600 — genuinely matched this time, on hardware Serial1 rather than SoftwareSerial — "Hello World" came back perfectly clean. No garbage, no duplication, no missing characters.
 
-- **Easy to source beats ideal on paper.** The aluminum plate was a better material on paper, but the acrylic one was available, cheaper to ship, and good enough once the thickness was checked.
-- **Mark through the real part.** Setting the Arduino on the plate and marking its holes in place is more accurate than measuring from a datasheet.
-- **A rigid shaft connection needs a hand-turn test.** It costs ten seconds and catches the misalignment that would otherwise strain the motor.
+The earlier "9600 is worse" result had been run through SoftwareSerial, which has its own independent timing reliability problems at any baud rate under load. That test was quietly comparing two different variables at once — a baud mismatch *and* a software-timing issue — and the conclusion drawn from it (that 19200 must be correct) was backwards. Once isolated on hardware Serial1, the actual correct rate was obvious and had been available the entire time.
 
-Next up: the bracket that holds the IMU away from the motor, and the electronics.
+## No diodes needed after all
+
+Every piece of the diode investigation — the series drop, the pull-up-dependent check valve, the clamp circuit, the current-limiting concern that correctly killed the clamp idea — turned out to be solving a problem that was never actually there. Direct-wire, no resistors, no diodes, 9600 baud, hardware Serial1: completely clean.
+
+## Validating the real pipeline
+
+With the link confirmed, the next step was closing the loop on the actual telemetry format — not just plain text, but the real 46-byte binary `TelemetryPacket` struct, CRC-32 and all, streamed from the Mega's firmware straight into the Python `SerialBridge` used throughout the rest of the project.
+
+One more real fix was needed before this worked cleanly: the original firmware had been configured to send packets at 100Hz, a rate carried over from earlier USB-based testing. At 9600 baud, with a 46-byte packet, the actual serial link can carry at most about 20 packets per second — 100Hz would have meant trying to push nearly five times more data than the channel could physically hold, which would have looked exactly like a fresh mystery corruption bug if it hadn't been caught with a quick bandwidth calculation first. Dropping the rate to 15Hz brought it safely under that ceiling, with the physics engine needing zero changes to accommodate it, since it already computes its own timestep dynamically from each packet's timestamp rather than assuming a fixed rate.
+
+The result: twenty real packets, received cleanly, zero corrupted, CRC valid on every one, timestamps advancing exactly as expected, measured rate landing right around the target. The only unremarkable part of the output was the sensor data itself — placeholder zeros, since the GY-87 isn't soldered into a stable connection yet and its initialization is expected to fail until it is.
+
+## What actually mattered
+
+The honest lesson here isn't "voltage mismatches aren't real" — they are, and the sources consulted along the way were genuinely correct about HC-05 modules in general. The lesson is narrower and more useful: when two things that are supposed to match (a transmitter's configured rate and a receiver's expected rate) haven't been verified to actually match, that mismatch will produce symptoms that look exactly like more exotic, more interesting-sounding problems — voltage marginality, timing jitter, electrical noise — and it's very easy to spend real effort solving those instead, because they're more intellectually satisfying to reason about than "did you check the baud rate."
+
+The fix, once found, cost nothing and needed no additional parts. The radio and the stepper motor are now both fully validated. Two circuits down, an IMU solder joint and a baseplate away from the whole FlatSat coming together.
+
+---
+*Previous: [It Works — Smooth Rotation From 30°/s to 450°/s](./09-it-works.md)*
