@@ -1,6 +1,6 @@
 # From AP CSP Pseudocode to a Full Programming Ecosystem
 
-Link: (https://rudrabjoshi.github.io/portfolio/pseudocode-runner/)[https://rudrabjoshi.github.io/portfolio/pseudocode-runner/]
+Link: https://rudrabjoshi.github.io/portfolio/pseudocode-runner/
 
 When I was learning AP Computer Science Principles, much of the experience felt centered around multiple-choice questions.
 
