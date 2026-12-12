@@ -1,5 +1,7 @@
 # From AP CSP Pseudocode to a Full Programming Ecosystem
 
+Link: (https://rudrabjoshi.github.io/portfolio/pseudocode-runner/)[https://rudrabjoshi.github.io/portfolio/pseudocode-runner/]
+
 When I was learning AP Computer Science Principles, much of the experience felt centered around multiple-choice questions.
 
 I understood why the questions existed, but I did not feel like I was actually learning how to code. Programming is not supposed to be only about recognizing the correct answer. It is about building something, running it, seeing what breaks, debugging it, and gradually improving it.
