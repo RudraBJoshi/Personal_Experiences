@@ -1,0 +1,13 @@
+{
+  "tel_port": "COM3",
+  "motor_port": "COM10",
+  "baud": 9600,
+  "rate_hz": 15,
+  "spin_dps": 30.0,
+  "mag_settle_s": 8.0,
+  "mag_autocal_s": 15.0,
+  "baseline_file": "baseline.json",
+  "baseline_runs": 25,
+  "color": true,
+  "splash": true
+}

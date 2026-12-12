@@ -1,0 +1,68 @@
+{
+ "virtual_z": {
+  "oy": -47.0,
+  "h": 301.0,
+  "sense": 1
+ },
+ "mag_check": {
+  "window": 45,
+  "min_rate_dps": 10.0,
+  "dt": 0.06750000000000256,
+  "autocal_s": 15.0,
+  "n_runs": 30,
+  "n_samples": 19949,
+  "residual_std_deg": 4.468545798852852,
+  "cutoff_deg": 16.901619318892664
+ },
+ "cusum": {
+  "k": 4.818946797471739,
+  "threshold": 396.55736504920816,
+  "mu": 3.327824057294944,
+  "std": 2.9822454803535905,
+  "runs": 30,
+  "max_S_median": 47.867736719268024,
+  "max_S_max": 386.67965567767965
+ },
+ "warnings": [],
+ "accel_bias": {
+  "y_g": 1.1541877639243006,
+  "z_g": -0.8802267780000989,
+  "runs": 30,
+  "spread_y_g": 0.0016923999460164508,
+  "spread_z_g": 0.003568161593474844,
+  "note": "circle centre; includes any constant tilt/centripetal term; X unobservable"
+ },
+ "sources": [
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run1.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run10.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run11.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run12.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run13.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run14.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run15.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run16.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run17.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run18.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run19.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run2.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run20.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run21.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run22.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run23.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run24.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run25.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run3.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run4.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run5.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run6.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run7.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run8.csv",
+  "data/baseline_20261120_212030/characterization_20261120_212031/dynamic_run9.csv",
+  "data/characterization_20261118_190744/dynamic_run3.csv",
+  "data/characterization_20261118_190744/dynamic_run4.csv",
+  "data/characterization_20261118_190744/dynamic_run5.csv",
+  "data/characterization_20261118_192809/dynamic_run1.csv",
+  "data/characterization_20261118_192809/dynamic_run2.csv"
+ ],
+ "note": "tuned 2026-11-20 from 25 clean runs (data/baseline_20261120_212030) + 5 clean runs from 2026-11-18; false alarms per run target 0.01 (tune_baseline.py --far 0.01)"
+}

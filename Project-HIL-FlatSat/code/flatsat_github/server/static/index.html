@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FlatSat Ground Station</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
+<style>
+  :root {
+    --bg:      #0a0f1a;
+    --panel:   #111827;
+    --border:  #1f2d3d;
+    --text:    #c8d8e8;
+    --dim:     #4a6070;
+    --accent:  #38bdf8;
+    --green:   #34d399;
+    --yellow:  #fbbf24;
+    --red:     #f87171;
+    --font:    'Courier New', monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font);
+         font-size: 13px; min-height: 100vh; }
+
+  header { background: var(--panel); border-bottom: 1px solid var(--border);
+           padding: 12px 20px; display: flex; align-items: center; gap: 16px; }
+  .logo { color: var(--accent); font-size: 16px; font-weight: bold; letter-spacing: .05em; }
+  .conn-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
+  .conn-dot.live { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .conn-label { color: var(--dim); font-size: 11px; }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;
+          padding: 14px; }
+
+  .panel { background: var(--panel); border: 1px solid var(--border);
+           border-radius: 6px; padding: 14px; }
+  .panel-title { font-size: 10px; text-transform: uppercase; letter-spacing: .1em;
+                 color: var(--dim); margin-bottom: 10px; }
+
+  .quat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .val-box { background: var(--bg); border: 1px solid var(--border);
+             border-radius: 4px; padding: 8px 10px; }
+  .val-label { font-size: 9px; color: var(--dim); }
+  .val-num { font-size: 17px; color: var(--accent); font-weight: bold; margin-top: 2px; }
+
+  .residual-bar-wrap { margin-top: 8px; }
+  .residual-bar-bg { background: var(--bg); border: 1px solid var(--border);
+                     border-radius: 3px; height: 18px; overflow: hidden; position: relative; }
+  .residual-bar-fill { height: 100%; background: var(--green); border-radius: 3px;
+                       transition: width .1s, background .1s; width: 0%; }
+  .residual-bar-thresh { position: absolute; top: 0; bottom: 0; width: 2px;
+                         background: var(--yellow); opacity: .7; }
+  .residual-label { display: flex; justify-content: space-between;
+                    font-size: 10px; color: var(--dim); margin-top: 4px; }
+
+  .cusum-big { font-size: 36px; color: var(--accent); font-weight: bold;
+               text-align: center; margin: 8px 0; }
+  .cusum-thresh { font-size: 10px; color: var(--dim); text-align: center; }
+
+  /* Alert banner */
+  #alert-banner { display: none; background: var(--red); color: #fff;
+                  text-align: center; padding: 10px; font-size: 14px;
+                  font-weight: bold; letter-spacing: .05em;
+                  animation: pulse 1s infinite; position: sticky; top: 0; z-index: 10; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.6} }
+
+  .attack-selector { display: flex; gap: 8px; flex-wrap: wrap; }
+  .atk-btn { background: var(--bg); border: 1px solid var(--border);
+             color: var(--dim); padding: 6px 14px; border-radius: 4px;
+             cursor: pointer; font-family: var(--font); font-size: 12px;
+             transition: all .15s; }
+  .atk-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .atk-btn.active { border-color: var(--accent); color: var(--accent);
+                    background: rgba(56,189,248,.08); }
+  .atk-btn.active.danger { border-color: var(--red); color: var(--red);
+                            background: rgba(248,113,113,.08); }
+
+  .log-box { background: var(--bg); border: 1px solid var(--border);
+             border-radius: 4px; padding: 8px; height: 140px;
+             overflow-y: auto; font-size: 11px; line-height: 1.6; }
+  .log-entry { color: var(--dim); }
+  .log-entry.alert { color: var(--red); }
+  .log-entry.info  { color: var(--green); }
+
+  .stats-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .stat-chip { background: var(--bg); border: 1px solid var(--border);
+               border-radius: 4px; padding: 4px 10px; }
+  .stat-chip .k { font-size: 9px; color: var(--dim); }
+  .stat-chip .v { font-size: 13px; color: var(--text); }
+
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<div id="alert-banner">⚠ INTRUSION DETECTED — SPOOFED TELEMETRY</div>
+
+<header>
+  <span class="logo">FLATSAT GROUND STATION</span>
+  <div class="conn-dot" id="conn-dot"></div>
+  <span class="conn-label" id="conn-label">Connecting…</span>
+  <div class="header-right">
+    <span style="color:var(--dim);font-size:11px" id="ts-display">t=0ms</span>
+    <span style="color:var(--dim);font-size:11px" id="rate-display">0 Hz</span>
+  </div>
+</header>
+
+<div class="grid">
+
+  <!-- Quaternion -->
+  <div class="panel">
+    <div class="panel-title">Reported Attitude (quaternion)</div>
+    <div class="quat-grid">
+      <div class="val-box"><div class="val-label">W</div><div class="val-num" id="q-w">1.000</div></div>
+      <div class="val-box"><div class="val-label">X</div><div class="val-num" id="q-x">0.000</div></div>
+      <div class="val-box"><div class="val-label">Y</div><div class="val-num" id="q-y">0.000</div></div>
+      <div class="val-box"><div class="val-label">Z</div><div class="val-num" id="q-z">0.000</div></div>
+    </div>
+    <div style="margin-top:10px">
+      <div class="panel-title">Angular Velocity (rad/s)</div>
+      <div class="quat-grid" style="grid-template-columns:1fr 1fr 1fr">
+        <div class="val-box"><div class="val-label">ωX</div><div class="val-num" id="gx" style="font-size:14px">0.000</div></div>
+        <div class="val-box"><div class="val-label">ωY</div><div class="val-num" id="gy" style="font-size:14px">0.000</div></div>
+        <div class="val-box"><div class="val-label">ωZ</div><div class="val-num" id="gz" style="font-size:14px">0.000</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Physics residual -->
+  <div class="panel">
+    <div class="panel-title">Physics Residual</div>
+    <div class="cusum-big" id="residual-big">0.00°</div>
+    <div style="color:var(--dim);font-size:10px;text-align:center;margin-bottom:8px">
+      angle between predicted and reported attitude
+    </div>
+    <div class="residual-bar-wrap">
+      <div class="residual-bar-bg">
+        <div class="residual-bar-fill" id="res-bar"></div>
+        <div class="residual-bar-thresh" id="res-thresh-line"></div>
+      </div>
+      <div class="residual-label">
+        <span>0°</span><span id="res-thresh-label">thresh</span><span>20°</span>
+      </div>
+    </div>
+
+    <div style="margin-top:14px">
+      <div class="panel-title">CUSUM Statistic</div>
+      <div class="cusum-big" id="cusum-stat" style="font-size:28px">0.00</div>
+      <div class="cusum-thresh" id="cusum-thresh-label">threshold: —</div>
+    </div>
+  </div>
+
+  <!-- Attack control -->
+  <div class="panel">
+    <div class="panel-title">Attack Mode</div>
+    <div class="attack-selector" id="attack-btns">
+      <button class="atk-btn active" data-mode="none">None (clean)</button>
+      <button class="atk-btn danger" data-mode="freeze">Freeze</button>
+      <button class="atk-btn danger" data-mode="drift">Drift</button>
+      <button class="atk-btn danger" data-mode="replay">Replay</button>
+    </div>
+
+    <div style="margin-top:14px">
+      <div class="panel-title">Magnetometer (raw counts)</div>
+      <div class="quat-grid" style="grid-template-columns:1fr 1fr 1fr;margin-top:4px">
+        <div class="val-box"><div class="val-label">MX</div><div class="val-num" id="mx" style="font-size:13px">0</div></div>
+        <div class="val-box"><div class="val-label">MY</div><div class="val-num" id="my" style="font-size:13px">0</div></div>
+        <div class="val-box"><div class="val-label">MZ</div><div class="val-num" id="mz" style="font-size:13px">0</div></div>
+      </div>
+    </div>
+
+    <div style="margin-top:14px">
+      <div class="panel-title">Stream Stats</div>
+      <div class="stats-row" id="stats-row">
+        <div class="stat-chip"><div class="k">Packets</div><div class="v" id="st-rx">0</div></div>
+        <div class="stat-chip"><div class="k">Rate</div><div class="v" id="st-rate">0 Hz</div></div>
+        <div class="stat-chip"><div class="k">Alerts</div><div class="v" id="st-alerts">0</div></div>
+        <div class="stat-chip"><div class="k">FPR</div><div class="v" id="st-fpr">0%</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="panel" style="grid-column: 1 / -1">
+    <div class="panel-title">Event Log</div>
+    <div class="log-box" id="log-box"></div>
+  </div>
+
+</div>
+
+<script>
+const socket = io();
+let pktCount = 0, alertCount = 0, t0 = Date.now(), rateTimer = 0, pktSinceLastRate = 0;
+
+// ── connection ────────────────────────────────────────────────────────────────
+socket.on('connect', () => {
+  document.getElementById('conn-dot').classList.add('live');
+  document.getElementById('conn-label').textContent = 'Live';
+  log('Connected to ground station', 'info');
+});
+socket.on('disconnect', () => {
+  document.getElementById('conn-dot').classList.remove('live');
+  document.getElementById('conn-label').textContent = 'Disconnected';
+  log('Disconnected', 'alert');
+});
+
+// ── telemetry ─────────────────────────────────────────────────────────────────
+socket.on('telemetry', d => {
+  pktCount++; pktSinceLastRate++;
+  document.getElementById('ts-display').textContent = `t=${d.ts}ms`;
+  document.getElementById('q-w').textContent = d.q[0].toFixed(4);
+  document.getElementById('q-x').textContent = d.q[1].toFixed(4);
+  document.getElementById('q-y').textContent = d.q[2].toFixed(4);
+  document.getElementById('q-z').textContent = d.q[3].toFixed(4);
+  document.getElementById('gx').textContent  = d.gyro[0].toFixed(3);
+  document.getElementById('gy').textContent  = d.gyro[1].toFixed(3);
+  document.getElementById('gz').textContent  = d.gyro[2].toFixed(3);
+  document.getElementById('mx').textContent  = d.mag[0];
+  document.getElementById('my').textContent  = d.mag[1];
+  document.getElementById('mz').textContent  = d.mag[2];
+  document.getElementById('st-rx').textContent = pktCount;
+
+  // update rate every second
+  const now = Date.now();
+  if (now - rateTimer > 1000) {
+    const hz = Math.round(pktSinceLastRate / ((now - rateTimer) / 1000));
+    document.getElementById('rate-display').textContent = `${hz} Hz`;
+    document.getElementById('st-rate').textContent = `${hz} Hz`;
+    pktSinceLastRate = 0;
+    rateTimer = now;
+  }
+});
+
+// ── physics ───────────────────────────────────────────────────────────────────
+socket.on('physics', d => {
+  const res = d.residual_deg;
+  const maxDeg = 20;
+  document.getElementById('residual-big').textContent = res.toFixed(2) + '°';
+
+  const bar = document.getElementById('res-bar');
+  const pct = Math.min(res / maxDeg * 100, 100);
+  bar.style.width = pct + '%';
+  bar.style.background = res < d.cusum_thresh * 0.5 ? '#34d399'
+                       : res < d.cusum_thresh        ? '#fbbf24' : '#f87171';
+
+  const threshPct = Math.min(d.cusum_thresh / maxDeg * 100, 100);
+  document.getElementById('res-thresh-line').style.left = threshPct + '%';
+  document.getElementById('res-thresh-label').textContent = `thresh=${d.cusum_thresh.toFixed(1)}°`;
+
+  document.getElementById('cusum-stat').textContent = d.cusum_stat.toFixed(2);
+  document.getElementById('cusum-thresh-label').textContent = `threshold: ${d.cusum_thresh.toFixed(2)}`;
+  const cs = document.getElementById('cusum-stat');
+  cs.style.color = d.cusum_stat > d.cusum_thresh ? '#f87171' : '#38bdf8';
+});
+
+// ── intrusion alert ───────────────────────────────────────────────────────────
+let alertTimeout;
+socket.on('intrusion_alert', d => {
+  alertCount++;
+  document.getElementById('alert-banner').style.display = 'block';
+  document.getElementById('st-alerts').textContent = alertCount;
+  log(`⚠ INTRUSION at t=${d.ts}ms  residual=${d.residual_deg.toFixed(2)}°  cusum=${d.cusum_stat.toFixed(2)}  latency=${d.latency_ms ?? '?'}ms`, 'alert');
+  clearTimeout(alertTimeout);
+  alertTimeout = setTimeout(() => {
+    document.getElementById('alert-banner').style.display = 'none';
+  }, 3000);
+});
+
+// ── stats ─────────────────────────────────────────────────────────────────────
+socket.on('stats', d => {
+  if (d.fpr != null) document.getElementById('st-fpr').textContent = (d.fpr * 100).toFixed(1) + '%';
+});
+
+// ── attack mode buttons ───────────────────────────────────────────────────────
+document.getElementById('attack-btns').addEventListener('click', e => {
+  const btn = e.target.closest('.atk-btn');
+  if (!btn) return;
+  const mode = btn.dataset.mode;
+  document.querySelectorAll('.atk-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  socket.emit('set_attack_mode', { mode });
+  log(`Attack mode set: ${mode}`, mode === 'none' ? 'info' : 'alert');
+});
+
+// ── log helper ────────────────────────────────────────────────────────────────
+function log(msg, cls='') {
+  const box = document.getElementById('log-box');
+  const el = document.createElement('div');
+  el.className = 'log-entry' + (cls ? ' ' + cls : '');
+  const ts = ((Date.now() - t0) / 1000).toFixed(1);
+  el.textContent = `[+${ts}s] ${msg}`;
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+  // keep last 100 entries
+  while (box.children.length > 100) box.removeChild(box.firstChild);
+}
+</script>
+</body>
+</html>

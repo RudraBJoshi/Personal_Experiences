@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+venv/
+.venv/
+env/
+
+# Results / data
+results/
+*.csv
+*.h5
+*.hdf5
+*.png
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Secrets / config
+*.env
+config.local.py
+
+# Arduino build artifacts
+*.elf
+*.hex
+*.bin
+build/
