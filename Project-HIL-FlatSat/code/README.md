@@ -25,7 +25,7 @@ The tests use fixture CSVs in `testing_protocols/fixtures/` and need no hardware
 ## Notes
 
 - **Firmware vs. flashed build.** The sources in `flatsat_firmware/` include an I2C timeout (`Wire.setWireTimeout`) and a heartbeat LED that have not been flashed to the Mega yet. The flashed build contains the gyro-scale change only (`GYRO_SCALE_CAL = 1.000f`).
-- **Calibration files are hardware-specific.** `baseline.json` was recorded with the previous IMU board and is not valid for the current one; it must be re-recorded and re-tuned. `mount_calibration.json` and `terminus_config.json` (COM ports) are for the author's machine.
+- **Calibration files are hardware-specific.** `baseline.json` (25 clean runs, CUSUM tuned) and `mount_calibration.json` were recorded on 2026-12-21 for the current IMU board and mount. They are not valid for another board or if the IMU is moved: rerun the mount calibration (`i`), record the baseline (`7`) and tune it (`8`). `terminus_config.json` holds the author's COM ports.
 - **Dashboard secret.** `server/app.py` uses a placeholder Flask `SECRET_KEY` for local development only.
 - **Not included:** recorded trial data (`data/`), logs, and local backups.
 - `flatsat_github/README.md` is older and describes an earlier layout.

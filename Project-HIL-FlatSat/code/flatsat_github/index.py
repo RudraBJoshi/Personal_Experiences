@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, asdict, fields
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from core import colorlog as C
 
@@ -129,12 +129,38 @@ def live_cmd(cfg: Config, attack: str = "none", log_path: Optional[str] = None,
     return cmd
 
 
+MIN_RUNS_FOR_CUSUM = 20      # tune_baseline needs this many runs to tune the CUSUM
+
+
+def baseline_folder_runs(folder: str) -> List[str]:
+    """Dynamic runs of one 'Record baseline runs' folder. characterize.py nests them in
+    <folder>/characterization_<time>/, older layouts had them directly in <folder>/."""
+    return (sorted(glob.glob(os.path.join(folder, "dynamic_run*.csv")))
+            + sorted(glob.glob(os.path.join(folder, "characterization_*", "dynamic_run*.csv"))))
+
+
+def latest_baseline_folder(root: str = HERE) -> Tuple[Optional[str], List[str]]:
+    """The newest baseline_* folder with at least MIN_RUNS_FOR_CUSUM runs; if none has that many, the
+    newest one with any runs. Only ONE folder is used: earlier or partial folders may have been recorded
+    with a different mount calibration, IMU orientation or board."""
+    folders = sorted((d for d in glob.glob(os.path.join(root, "data", "baseline_*")) if os.path.isdir(d)),
+                     reverse=True)
+    with_runs = [(d, baseline_folder_runs(d)) for d in folders]
+    with_runs = [(d, r) for d, r in with_runs if r]
+    for d, r in with_runs:
+        if len(r) >= MIN_RUNS_FOR_CUSUM:
+            return d, r
+    return with_runs[0] if with_runs else (None, [])
+
+
 def clean_runs(root: str = HERE) -> List[str]:
-    """Known clean runs plus everything recorded by 'Record baseline runs'."""
-    out = [p for p in DEFAULT_CLEAN_RUNS if os.path.exists(os.path.join(root, p))]
-    out += sorted(glob.glob(os.path.join(root, "data", "baseline_*", "dynamic_run*.csv")))
+    """Runs to tune on: the newest baseline folder from 'Record baseline runs' (see latest_baseline_folder).
+    Only when no baseline folder exists yet, the known clean runs of 2026-11-18 (old IMU board)."""
+    _, runs = latest_baseline_folder(root)
+    if not runs:
+        runs = [p for p in DEFAULT_CLEAN_RUNS if os.path.exists(os.path.join(root, p))]
     seen, res = set(), []
-    for p in out:
+    for p in runs:
         a = os.path.abspath(p if os.path.isabs(p) else os.path.join(root, p))
         if a not in seen:
             seen.add(a)
@@ -174,6 +200,9 @@ def _tune(t: "Terminus"):
     if not runs:
         t.say(f"{C.RED}No clean dynamic runs found.{C.RESET}")
         return None
+    folder, _ = latest_baseline_folder(HERE)
+    src = os.path.relpath(folder, HERE) if folder else "the 2026-11-18 default runs (old IMU board)"
+    t.say(f"{C.DIM}tuning on {len(runs)} runs from {src}{C.RESET}")
     return py("tune_baseline.py", *runs, "--out", t.cfg.baseline_file, "--autocal", t.cfg.mag_autocal_s,
               "--far", t.cfg.baseline_far)
 

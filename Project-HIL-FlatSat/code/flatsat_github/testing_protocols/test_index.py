@@ -123,17 +123,66 @@ def test_config_roundtrip_and_bad_file(tmp_path):
     assert c.tel_port == "COM4" and c.baud == 9600 and c.spin_dps == 40.0   # wrong types ignored, int->float ok
 
 
-def test_clean_runs_finds_defaults_and_baseline_folders(tmp_path):
-    d = tmp_path / "data"
-    for rel in index.DEFAULT_CLEAN_RUNS[:2]:
+def _mk_runs(folder, n, nested):
+    d = folder / "characterization_x" if nested else folder
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(1, n + 1):
+        (d / f"dynamic_run{i}.csv").write_text("x")
+    (d / "static_run1.csv").write_text("x")
+    (d / "meta.json").write_text("{}")
+
+
+def _mk_defaults(tmp_path, k=2):
+    for rel in index.DEFAULT_CLEAN_RUNS[:k]:
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("x")
-    b = d / "baseline_20261120_180000"; b.mkdir(parents=True)
-    for i in (1, 2, 3):
-        (b / f"dynamic_run{i}.csv").write_text("x")
-    (b / "static_run1.csv").write_text("x")
+
+
+def test_clean_runs_uses_defaults_only_when_no_baseline_folder(tmp_path):
+    _mk_defaults(tmp_path)
     runs = index.clean_runs(str(tmp_path))
-    assert len(runs) == 5 and all(r.endswith(".csv") and "dynamic_run" in r for r in runs)
+    assert len(runs) == 2 and all("characterization_20261118" in r for r in runs)
+
+
+def test_clean_runs_reads_the_nested_layout_that_characterize_writes(tmp_path):
+    """Regression 2026-12-21: runs live in data/baseline_*/characterization_*/, the old glob missed them
+    and TERMINUS 8 silently tuned on the five old-board runs instead."""
+    _mk_defaults(tmp_path)
+    _mk_runs(tmp_path / "data" / "baseline_20261221_162451", 25, nested=True)
+    runs = index.clean_runs(str(tmp_path))
+    assert len(runs) == 25 and all("baseline_20261221_162451" in r and "dynamic_run" in r for r in runs)
+    assert not any("20261118" in r for r in runs)           # old-board defaults are not mixed in
+
+
+def test_clean_runs_still_reads_the_flat_layout(tmp_path):
+    _mk_runs(tmp_path / "data" / "baseline_20261120_180000", 3, nested=False)
+    runs = index.clean_runs(str(tmp_path))
+    assert len(runs) == 3 and all(r.endswith(".csv") and "dynamic_run" in r for r in runs)
+
+
+def test_clean_runs_uses_one_folder_the_newest_complete_one(tmp_path):
+    d = tmp_path / "data"
+    _mk_runs(d / "baseline_20261221_153111", 17, nested=True)       # partial, older
+    _mk_runs(d / "baseline_20261221_162451", 25, nested=True)       # complete
+    _mk_runs(d / "baseline_20261221_170000", 1, nested=True)        # newer but aborted after one run
+    folder, runs = index.latest_baseline_folder(str(tmp_path))
+    assert folder.endswith("baseline_20261221_162451") and len(runs) == 25
+    assert len(index.clean_runs(str(tmp_path))) == 25
+
+
+def test_clean_runs_falls_back_to_newest_partial_when_none_complete(tmp_path):
+    d = tmp_path / "data"
+    _mk_runs(d / "baseline_20261221_153111", 17, nested=True)
+    _mk_runs(d / "baseline_20261221_155553", 9, nested=True)
+    folder, runs = index.latest_baseline_folder(str(tmp_path))
+    assert folder.endswith("baseline_20261221_155553") and len(runs) == 9
+
+
+def test_empty_baseline_folders_are_skipped(tmp_path):
+    d = tmp_path / "data"
+    (d / "baseline_20261221_170000").mkdir(parents=True)             # recording started, nothing saved
+    _mk_runs(d / "baseline_20261221_162451", 25, nested=True)
+    assert len(index.clean_runs(str(tmp_path))) == 25
 
 
 def test_loose_connector_runs_are_never_in_defaults():
