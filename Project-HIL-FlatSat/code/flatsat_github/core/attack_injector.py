@@ -8,7 +8,10 @@ spoofed data according to one of three attack modes.
 Attack modes:
     "none"   — pass through unchanged (clean baseline)
     "freeze" — static freeze: repeat the last good packet indefinitely
-    "drift"  — smooth drift: slowly rotate the reported attitude away from truth
+    "drift"  — smooth drift: slowly rotate the reported attitude away from truth (the gyro is zeroed)
+    "drift_consistent" — the same drift, but the reported gyro is adjusted so that gyro and attitude stay
+               consistent with each other (a smart attacker: the physics residual stays ~0; only a cross-check
+               with an independent sensor, such as the mag-vs-gyro check, can see it)
     "replay" — replay: record a window of packets then loop them
 
 Usage:
@@ -30,7 +33,7 @@ from typing import Optional, Literal
 
 from core.packet import TelemetryPacket
 
-AttackMode = Literal["none", "freeze", "drift", "replay"]
+AttackMode = Literal["none", "freeze", "drift", "drift_consistent", "replay"]
 
 
 # ── quaternion helpers ─────────────────────────────────────────────────────────
@@ -52,6 +55,26 @@ def _quat_from_axis_angle(axis: np.ndarray, angle: float) -> np.ndarray:
     axis = axis / np.linalg.norm(axis)
     s = math.sin(angle / 2)
     return np.array([math.cos(angle / 2), axis[0]*s, axis[1]*s, axis[2]*s])
+
+def _quat_conj(q: np.ndarray) -> np.ndarray:
+    return np.array([q[0], -q[1], -q[2], -q[3]])
+
+def _quat_from_rotvec(v: np.ndarray) -> np.ndarray:
+    """Rotation vector (rad, axis * angle) -> unit quaternion."""
+    ang = float(np.linalg.norm(v))
+    if ang < 1e-12:
+        return np.array([1., 0., 0., 0.])
+    return _quat_from_axis_angle(v / ang, ang)
+
+def _rotvec_from_quat(q: np.ndarray) -> np.ndarray:
+    """Unit quaternion -> rotation vector (rad), shortest rotation."""
+    q = _quat_normalize(q)
+    if q[0] < 0:
+        q = -q
+    s = float(np.linalg.norm(q[1:]))
+    if s < 1e-12:
+        return np.zeros(3)
+    return q[1:] / s * (2.0 * math.atan2(s, q[0]))
 
 def _pkt_to_quat(pkt: TelemetryPacket) -> np.ndarray:
     return np.array([pkt.q_w, pkt.q_x, pkt.q_y, pkt.q_z])
@@ -105,6 +128,7 @@ class AttackInjector:
         # drift state
         self._drift_offset_q  = np.array([1., 0., 0., 0.])
         self._last_drift_ts   : Optional[int] = None
+        self._prev_true_q     : Optional[np.ndarray] = None   # drift_consistent: previous TRUE quaternion
 
         # replay state
         self._replay_buf      : deque[TelemetryPacket] = deque(maxlen=replay_window)
@@ -130,6 +154,7 @@ class AttackInjector:
         self._frozen_pkt       = None
         self._drift_offset_q   = np.array([1., 0., 0., 0.])
         self._last_drift_ts    = None
+        self._prev_true_q      = None
         self._replay_recording = True
         self._replay_idx       = 0
         self._replay_list      = []
@@ -167,7 +192,7 @@ class AttackInjector:
         # Both should increment packets_passed, not packets_spoofed.
         is_passthrough = (
             (self._mode == "replay" and self._replay_recording) or
-            (self._mode == "drift"  and self._last_drift_ts is None)
+            (self._mode in ("drift", "drift_consistent") and self._last_drift_ts is None)
         )
 
         result = self._dispatch(pkt)
@@ -184,6 +209,8 @@ class AttackInjector:
             return self._attack_freeze(pkt)
         elif self._mode == "drift":
             return self._attack_drift(pkt)
+        elif self._mode == "drift_consistent":
+            return self._attack_drift_consistent(pkt)
         elif self._mode == "replay":
             return self._attack_replay(pkt)
         return pkt
@@ -232,6 +259,48 @@ class AttackInjector:
         spoofed.gyro_x = 0.0
         spoofed.gyro_y = 0.0
         spoofed.gyro_z = 0.0
+        return spoofed
+
+    # ── drift attack with a consistent gyro ────────────────────────────────────
+    def _attack_drift_consistent(self, pkt: TelemetryPacket) -> TelemetryPacket:
+        """
+        The same attitude drift as _attack_drift, but a smart attacker also corrects the reported gyro, so the
+        reported quaternion and the reported gyro agree with each other and the physics residual stays ~0.
+
+        Derivation (q_new = q_old (x) dq(omega, dt), body-frame omega, as in core/physics.exact_step; the drift
+        offset is right-multiplied by delta each packet, as in _attack_drift):
+            reported:  q_s(t+dt) = off(t) delta q_true(t) dq(omega dt)
+            predicted: q_s(t) dq(omega_s dt) = off(t) q_true(t) dq(omega_s dt)
+        These are equal when   dq(omega_s dt) = q_true(t)^-1 delta q_true(t) dq(omega dt),
+        so the reported gyro is the rotation vector of that product divided by dt.  For a spin about the drift
+        axis it reduces to omega + drift_rate along that axis.
+
+        A gap (dt <= 0 or > 0.5 s, which the physics model also ignores) adds no drift for that packet.
+        The mag channel is not touched, so an independent mag-vs-gyro check sees the drift grow.
+        """
+        ts = pkt.timestamp_ms
+        q_true = _quat_normalize(_pkt_to_quat(pkt))
+        if self._last_drift_ts is None:
+            self._last_drift_ts = ts
+            self._prev_true_q = q_true
+            return pkt  # first packet — no drift yet
+
+        dt = (ts - self._last_drift_ts) / 1000.0
+        self._last_drift_ts = ts
+        q_prev, self._prev_true_q = self._prev_true_q, q_true
+        if dt <= 0.0 or dt > 0.5:
+            dt = 0.0
+
+        delta_q = _quat_from_axis_angle(self._drift_axis, self._drift_rate * dt)
+        self._drift_offset_q = _quat_normalize(_quat_mult(self._drift_offset_q, delta_q))
+        spoofed = _apply_quat(pkt, _quat_normalize(_quat_mult(self._drift_offset_q, q_true)))
+
+        if dt > 0.0:
+            omega = np.array([pkt.gyro_x, pkt.gyro_y, pkt.gyro_z], dtype=float)
+            delta_body = _quat_mult(_quat_mult(_quat_conj(q_prev), delta_q), q_prev)
+            step = _quat_mult(delta_body, _quat_from_rotvec(omega * dt))
+            omega_s = _rotvec_from_quat(step) / dt
+            spoofed.gyro_x, spoofed.gyro_y, spoofed.gyro_z = (float(omega_s[0]), float(omega_s[1]), float(omega_s[2]))
         return spoofed
 
     # ── replay attack ──────────────────────────────────────────────────────────

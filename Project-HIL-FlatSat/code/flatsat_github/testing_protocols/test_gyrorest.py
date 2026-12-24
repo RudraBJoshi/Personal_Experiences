@@ -40,7 +40,35 @@ def test_too_few_samples():
 
 
 def test_small_constant_bias_below_the_limit_passes():
-    assert G.judge(vecs((0.0, 0.0, 2.5), noise_dps=0.05)).verdict == G.OK
+    assert G.judge(vecs((0.0, 0.0, 0.3), noise_dps=0.05)).verdict == G.OK
+
+
+# ── 2026-12-22: the 1.2-1.5 dps zero points that the old 3 dps limit let through ───────────────────────
+def test_limit_sits_between_the_healthy_and_the_bad_readings_of_2026_12_22():
+    # healthy host readings that day: 0.07-0.19 dps; bad ones: 1.22-1.46 dps
+    assert 0.19 * 2 < G.DEFAULT_LIMIT_DPS < 1.22 / 2 + 0.2 and G.DEFAULT_LIMIT_DPS == 0.5
+
+
+@pytest.mark.parametrize("bias", [1.22, 1.24, 1.27, 1.44, 1.46])
+def test_the_bad_zero_points_of_2026_12_22_are_offsets(bias):
+    r = G.judge(vecs((0.0, 0.0, -bias), noise_dps=0.07, n=40, seed=5))
+    assert r.verdict == G.OFFSET and r.bias_dps == pytest.approx(bias, abs=0.1)
+
+
+@pytest.mark.parametrize("bias", [0.0, 0.07, 0.19, 0.25])
+def test_the_healthy_zero_points_of_2026_12_22_pass(bias):
+    r = G.judge(vecs((0.0, 0.0, bias), noise_dps=0.07, n=40, seed=7))
+    assert r.verdict == G.OK
+
+
+def test_the_gyro_bias_check_values_of_2026_12_22_pass():
+    # option a at 14:19: bias +0.026 / +0.062 / -0.043 dps, noise 0.06-0.075 per axis
+    assert G.judge(vecs((0.026, 0.062, -0.043), noise_dps=0.07, n=40, seed=3)).verdict == G.OK
+
+
+def test_a_slightly_jostled_plate_is_flagged_not_waved_through():
+    # 0.7 dps steady with small scatter: not a still plate, and not "moving" either
+    assert G.judge(vecs((0.0, 0.0, 0.7), noise_dps=0.1)).verdict == G.OFFSET
 
 
 def test_registry_has_hw_301():
@@ -73,6 +101,22 @@ def test_offset_on_stopped_plate_raises_hw301_and_stops_the_motor_first(caplog):
         p._check_gyro_rest()
     assert ei.value.code is E.GYRO_OFFSET and "21.4" in ei.value.detail and "8.6" in ei.value.detail
     assert stops == [1]
+
+
+def test_pipeline_rejects_the_1_24_dps_zero_point_that_the_old_limit_passed():
+    p, stops = pipeline(vecs((0.0, 0.0, -1.24), noise_dps=0.07, n=60, seed=11))
+    with pytest.raises(TerminusError) as ei:
+        p._check_gyro_rest()
+    assert ei.value.code is E.GYRO_OFFSET and "1.2 dps" in ei.value.detail and "28.8" in ei.value.detail
+    assert "limit is 0.5 dps" in ei.value.detail and stops == [1]
+
+
+def test_pipeline_logs_the_new_limit_when_the_zero_is_good(caplog):
+    import logging
+    p, _ = pipeline(vecs((0.0, 0.0, 0.1), noise_dps=0.07, n=60, seed=2))
+    with caplog.at_level(logging.INFO):
+        p._check_gyro_rest()
+    assert "Gyro zero point OK" in caplog.text and "(limit 0.5)" in caplog.text
 
 
 def test_clean_plate_passes_and_logs(caplog):

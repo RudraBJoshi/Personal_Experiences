@@ -1,9 +1,19 @@
 """Tests for index.py (TERMINUS master screen). No hardware, nothing real is launched."""
 import io, json, os, re, sys
 import pytest
+from dataclasses import asdict
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import index
 from index import Config, Terminus, ACTIONS, BY_KEY
+
+
+_REAL_UNFINISHED = index.unfinished_batch
+
+
+@pytest.fixture(autouse=True)
+def _no_real_unfinished_batches(monkeypatch):
+    """The f/g tests must not see (and offer to resume) real batches in this machine's logs/ folder."""
+    monkeypatch.setattr(index, "unfinished_batch", lambda *a, **k: None)
 
 
 def make(inputs, cfg=None, tmp_path=None, ran=None, ports=lambda: ["COM4", "COM5"]):
@@ -32,7 +42,7 @@ def test_banner_is_exact():
 def test_every_action_key_unique_and_commands_build(tmp_path):
     keys = [a.key for a in ACTIONS]
     assert len(keys) == len(set(keys)) and not set(keys) & {"s", "p", "q", "e", "l", "r"}
-    t, out, ran = make(["", ""], tmp_path=tmp_path)
+    t, out, ran = make(["", "", ""], tmp_path=tmp_path)       # one blank answer each for f, g and j (they ask "how many")
     for a in ACTIONS:
         if a.key == "9":
             continue                               # interactive (asks for a folder)
@@ -507,3 +517,91 @@ def test_mount_calibration_reports_a_missing_script(tmp_path, monkeypatch):
     t, out, ran = make(["y"], tmp_path=tmp_path)
     t.run_action(BY_KEY["i"])
     assert ran == [] and any("calibrate_mount.py" in o for o in out)
+
+
+def test_swap_min_setting_and_trial_command():
+    cfg = Config()
+    assert cfg.swap_min == 30.0
+    attr = {x[0]: x for x in index.SETTINGS}["swap_min"]
+    assert attr[3](0.0) and attr[3](30.0) and attr[3](240.0) and not attr[3](-1.0) and not attr[3](241.0)
+    cmd = index.trials_cmd(cfg, 5, attacks=True)
+    assert cmd[cmd.index("--swap-min") + 1] == "30" and all(isinstance(x, str) for x in cmd)
+    assert "--src-approved" in cmd
+    cfg.swap_min = 0.0
+    assert "--swap-min" not in index.trials_cmd(cfg, 5, attacks=False)
+    assert "--control-only" in index.trials_cmd(cfg, 5, attacks=False)
+
+
+def test_swap_min_survives_config_roundtrip(tmp_path):
+    p = str(tmp_path / "c.json")
+    cfg = Config(); cfg.swap_min = 45.0
+    json.dump(asdict(cfg), open(p, "w"))
+    assert index.load_config(p).swap_min == 45.0
+
+
+def _mk_batch(root, name, statuses, attacks=True, simulate=False):
+    d = os.path.join(root, "logs", name)
+    os.makedirs(d)
+    trials = [{"id": i + 1, "mode": ("freeze" if attacks else "none"), "status": st, "dir": f"trial_{i + 1:03d}_x"}
+              for i, st in enumerate(statuses)]
+    json.dump({"simulate": simulate, "trials": trials}, open(os.path.join(d, "plan.json"), "w"))
+    return d
+
+
+def test_unfinished_batch_finds_the_newest_matching_batch(tmp_path):
+    r = str(tmp_path)
+    assert _REAL_UNFINISHED(r, True) is None
+    _mk_batch(r, "trials_20261221_100000", ["done", "pending"], attacks=True)
+    d = _mk_batch(r, "trials_20261221_110000", ["done", "interrupted", "pending"], attacks=True)
+    _mk_batch(r, "trials_20261221_120000", ["done", "pending"], attacks=False)          # clean batch, newest
+    found = _REAL_UNFINISHED(r, True)
+    assert found == (d, 1, 3, 1)
+    assert _REAL_UNFINISHED(r, False)[1:] == (1, 2, 0)
+
+
+def test_unfinished_batch_ignores_finished_simulated_and_broken(tmp_path):
+    r = str(tmp_path)
+    _mk_batch(r, "trials_20261221_100000", ["done", "pending"], attacks=True)
+    _mk_batch(r, "trials_20261221_110000", ["done", "done"], attacks=True)              # newest of its kind is done
+    assert _REAL_UNFINISHED(r, True) is None
+    r2 = str(tmp_path / "b")
+    os.makedirs(r2)
+    _mk_batch(r2, "trials_20261221_100000", ["done", "pending"], simulate=True)
+    os.makedirs(os.path.join(r2, "logs", "trials_20261221_110000"))
+    open(os.path.join(r2, "logs", "trials_20261221_110000", "plan.json"), "w").write("{not json")
+    assert _REAL_UNFINISHED(r2, True) is None
+
+
+def test_g_offers_to_resume_and_yes_builds_a_resume_command(tmp_path, monkeypatch):
+    d = _mk_batch(str(tmp_path), "trials_20261221_110000", ["done", "interrupted", "pending"])
+    monkeypatch.setattr(index, "unfinished_batch", lambda root=None, attacks=True: (d, 1, 3, 1))
+    t, out, ran = make(["y", ""], tmp_path=tmp_path)             # SRC confirm, then Enter = resume
+    t.run_action(BY_KEY["g"])
+    cmd = ran[0]
+    assert cmd[cmd.index("--resume") + 1] == d and "--src-approved" in cmd
+    assert any("1 of 3 trials done" in o and "cut short" in o for o in out)
+    assert not any("per setting" in o for o in out)
+
+
+def test_g_resume_no_starts_a_new_batch(tmp_path, monkeypatch):
+    d = _mk_batch(str(tmp_path), "trials_20261221_110000", ["done", "pending"])
+    monkeypatch.setattr(index, "unfinished_batch", lambda root=None, attacks=True: (d, 1, 2, 0))
+    t, out, ran = make(["y", "n", "3"], tmp_path=tmp_path)
+    t.run_action(BY_KEY["g"])
+    cmd = ran[0]
+    assert "--resume" not in cmd and cmd[cmd.index("--per-cell") + 1] == "3"
+
+
+def test_f_offers_to_resume_a_clean_batch(tmp_path, monkeypatch):
+    d = _mk_batch(str(tmp_path), "trials_20261221_110000", ["done", "pending"], attacks=False)
+    seen = {}
+
+    def fake(root=None, attacks=True):
+        seen["attacks"] = attacks
+        return (d, 1, 2, 0)
+    monkeypatch.setattr(index, "unfinished_batch", fake)
+    t, out, ran = make(["y"], tmp_path=tmp_path)
+    t.run_action(BY_KEY["f"])
+    cmd = ran[0]
+    assert seen["attacks"] is False and cmd[cmd.index("--resume") + 1] == d
+    assert "--control-only" in cmd and "--src-approved" not in cmd and all(isinstance(x, str) for x in cmd)

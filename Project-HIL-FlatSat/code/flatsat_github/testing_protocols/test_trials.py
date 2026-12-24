@@ -103,6 +103,210 @@ def test_runner_blocks_attack_batch_without_approval(tmp_path, capsys):
     assert "SRC" in capsys.readouterr().out
 
 
+# ── battery swap points ───────────────────────────────────────────────────────
+def test_swap_due_rules():
+    assert not rt.swap_due(10_000, 0, 5)          # off
+    assert not rt.swap_due(10_000, 30, 0)         # nothing left to run
+    assert not rt.swap_due(29 * 60, 30, 5)        # not yet
+    assert rt.swap_due(30 * 60, 30, 5)            # exactly on time
+    assert rt.swap_due(45 * 60, 30, 1)
+
+
+def test_swap_pause_enter_continues_q_and_eof_stop(monkeypatch, capsys):
+    monkeypatch.setattr(rt, "ask", lambda prompt: "")
+    assert rt.swap_pause(20, 80, 60.0, "o") is True
+    out = capsys.readouterr().out
+    assert "BATTERY SWAP POINT" in out and "20 of 80" in out and "8.5 V" in out and "double-blink" in out
+    for ans in ("q", " Q ", "stop"):
+        monkeypatch.setattr(rt, "ask", lambda prompt, a=ans: a)
+        assert rt.swap_pause(1, 2, 1.0, "o") is False
+
+    def eof(prompt):
+        raise EOFError
+    monkeypatch.setattr(rt, "ask", eof)
+    assert rt.swap_pause(1, 2, 1.0, "o") is False       # unattended: never carry on without a swap
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+
+
+def _fake_batch(monkeypatch, trial_minutes=5.0):
+    clock = _Clock()
+    ran = []
+
+    def fake_run_one(args, t, out_dir, log=print):
+        ran.append(t["id"])
+        clock.now += trial_minutes * 60
+        return 0
+    monkeypatch.setattr(rt, "run_one", fake_run_one)
+    monkeypatch.setattr(rt.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(rt.time, "sleep", clock.sleep)
+    return clock, ran
+
+
+_BATCH = ["--tel-port", "COM3", "--motor-port", "COM5", "--control-only", "--per-cell", "4", "--cooldown", "0"]
+
+
+def test_batch_pauses_once_at_the_swap_point_then_finishes(tmp_path, monkeypatch, capsys):
+    clock, ran = _fake_batch(monkeypatch)
+    asked = []
+    monkeypatch.setattr(rt, "ask", lambda prompt: asked.append(prompt) or "")
+    code = rt.main(_BATCH + ["--swap-min", "10", "--swap-settle", "7", "--out", str(tmp_path / "o")])
+    assert code == 0 and ran == [1, 2, 3, 4]
+    assert len(asked) == 1                               # after trial 2; after trial 4 nothing is left
+    assert 7.0 in clock.sleeps                           # settle wait after the swap
+    out = capsys.readouterr().out
+    assert "BATTERY SWAP POINT" in out and "2 of 4" in out and "Done." in out
+
+
+def test_batch_stops_at_swap_point_and_resumes(tmp_path, monkeypatch, capsys):
+    clock, ran = _fake_batch(monkeypatch)
+    monkeypatch.setattr(rt, "ask", lambda prompt: "q")
+    out_dir = str(tmp_path / "o")
+    assert rt.main(_BATCH + ["--swap-min", "10", "--out", out_dir]) == 0
+    assert ran == [1, 2]
+    plan = json.load(open(os.path.join(out_dir, "plan.json")))
+    assert [t["status"] for t in plan["trials"]] == ["done", "done", "pending", "pending"]
+    out = capsys.readouterr().out
+    assert "Stopped at a battery swap point" in out and "--resume" in out and "Done." not in out
+    monkeypatch.setattr(rt, "ask", lambda prompt: "")
+    assert rt.main(_BATCH + ["--swap-min", "10", "--resume", out_dir]) == 0
+    assert ran == [1, 2, 3, 4]                           # only the unfinished ones were run again
+
+
+def test_no_swap_points_by_default(tmp_path, monkeypatch):
+    clock, ran = _fake_batch(monkeypatch, trial_minutes=60.0)
+
+    def boom(prompt):
+        raise AssertionError("asked for a battery swap although --swap-min is 0")
+    monkeypatch.setattr(rt, "ask", boom)
+    assert rt.main(_BATCH + ["--out", str(tmp_path / "o")]) == 0 and ran == [1, 2, 3, 4]
+
+
+def test_header_announces_swap_points(tmp_path, monkeypatch, capsys):
+    _fake_batch(monkeypatch)
+    monkeypatch.setattr(rt, "ask", lambda prompt: "")
+    rt.main(_BATCH + ["--swap-min", "30", "--out", str(tmp_path / "o")])
+    assert "Battery swap points: about every 30 min" in capsys.readouterr().out
+
+
+# ── save / interrupt / resume ─────────────────────────────────────────────────
+def _plan(out_dir):
+    return json.load(open(os.path.join(out_dir, "plan.json")))
+
+
+def _statuses(out_dir):
+    return [t["status"] for t in _plan(out_dir)["trials"]]
+
+
+def _fake_runner(monkeypatch, script):
+    """run_one stand-in: writes raw.csv/meta.json into the trial folder like main.py does, then does what
+    script[trial id] says: an exit code (int) or an exception."""
+    calls, seen_status = [], {}
+
+    def fake_run_one(args, t, out_dir, log=print):
+        d = os.path.join(out_dir, t["dir"])
+        os.makedirs(d, exist_ok=True)
+        seen_status[t["id"]] = _plan(out_dir)["trials"][t["id"] - 1]["status"]     # what plan.json says mid-run
+        calls.append(t["id"])
+        n = calls.count(t["id"])
+        open(os.path.join(d, "raw.csv"), "w").write(f"attempt {n}\n")
+        open(os.path.join(d, "meta.json"), "w").write("{}")
+        act = script.get((t["id"], n), 0)
+        if isinstance(act, BaseException):
+            raise act
+        return act
+    monkeypatch.setattr(rt, "run_one", fake_run_one)
+    monkeypatch.setattr(rt.time, "sleep", lambda s: None)
+    return calls, seen_status
+
+
+def test_plan_says_running_while_a_trial_runs(tmp_path, monkeypatch):
+    calls, seen = _fake_runner(monkeypatch, {})
+    assert rt.main(_BATCH + ["--out", str(tmp_path / "o")]) == 0
+    assert set(seen.values()) == {"running"}                       # a crash would leave 'running', never 'done'
+    assert _statuses(str(tmp_path / "o")) == ["done"] * 4
+
+
+def test_ctrl_c_saves_progress_and_marks_the_cut_trial(tmp_path, monkeypatch, capsys):
+    out_dir = str(tmp_path / "o")
+    calls, _ = _fake_runner(monkeypatch, {(3, 1): KeyboardInterrupt()})
+    assert rt.main(_BATCH + ["--out", out_dir]) == 130
+    assert _statuses(out_dir) == ["done", "done", "interrupted", "pending"]
+    assert _plan(out_dir)["trials"][2]["exit_code"] == 130
+    text = capsys.readouterr().out
+    assert "Interrupted and saved: 2 of 4 trials done" in text and "Trial 003" in text and "--resume" in text
+    assert os.path.exists(os.path.join(out_dir, "trial_003_control", "raw.csv"))      # partial data still on disk
+
+
+def test_resume_keeps_the_partial_data_and_runs_only_what_is_left(tmp_path, monkeypatch, capsys):
+    out_dir = str(tmp_path / "o")
+    calls, _ = _fake_runner(monkeypatch, {(3, 1): KeyboardInterrupt()})
+    rt.main(_BATCH + ["--out", out_dir])
+    assert rt.main(_BATCH + ["--resume", out_dir]) == 0
+    assert calls == [1, 2, 3, 3, 4]                                   # 3 ran twice, 1 and 2 were not repeated
+    assert _statuses(out_dir) == ["done"] * 4
+    kept = os.path.join(out_dir, "_attempts", "trial_003_control_attempt1", "raw.csv")
+    assert open(kept).read() == "attempt 1\n"                       # the cut-short run is preserved, not overwritten
+    assert open(os.path.join(out_dir, "trial_003_control", "raw.csv")).read() == "attempt 2\n"
+    assert _plan(out_dir)["trials"][2]["attempts"][0]["status"] == "interrupted"
+    assert "earlier attempt kept in _attempts" in capsys.readouterr().out
+
+
+def test_failed_trial_is_also_kept_on_resume(tmp_path, monkeypatch):
+    out_dir = str(tmp_path / "o")
+    calls, _ = _fake_runner(monkeypatch, {(2, 1): 30})
+    assert rt.main(_BATCH + ["--out", out_dir]) == 30
+    assert _statuses(out_dir) == ["done", "failed", "pending", "pending"]
+    assert rt.main(_BATCH + ["--resume", out_dir]) == 0
+    assert open(os.path.join(out_dir, "_attempts", "trial_002_control_attempt1", "raw.csv")).read() == "attempt 1\n"
+    assert _statuses(out_dir) == ["done"] * 4
+
+
+def test_interrupted_twice_keeps_both_attempts(tmp_path, monkeypatch):
+    out_dir = str(tmp_path / "o")
+    calls, _ = _fake_runner(monkeypatch, {(2, 1): KeyboardInterrupt(), (2, 2): KeyboardInterrupt()})
+    assert rt.main(_BATCH + ["--out", out_dir]) == 130
+    assert rt.main(_BATCH + ["--resume", out_dir]) == 130
+    assert rt.main(_BATCH + ["--resume", out_dir]) == 0
+    base = os.path.join(out_dir, "_attempts")
+    assert sorted(os.listdir(base)) == ["trial_002_control_attempt1", "trial_002_control_attempt2"]
+    assert _statuses(out_dir) == ["done"] * 4
+
+
+def test_crash_mid_trial_is_recovered_like_an_interrupt(tmp_path, monkeypatch):
+    """Closed window / power loss: plan.json still says 'running' and the folder has partial files."""
+    out_dir = str(tmp_path / "o")
+    plan = {"seed": 1, "created": "x", "simulate": False, "spin_dps": 30, "rate_hz": 15,
+            "trials": rt.build_plan(4, [1.0], [45], seed=1, control_only=True)}
+    plan["trials"][0]["status"] = "done"
+    plan["trials"][1]["status"] = "running"
+    os.makedirs(os.path.join(out_dir, plan["trials"][1]["dir"]))
+    open(os.path.join(out_dir, plan["trials"][1]["dir"], "raw.csv"), "w").write("partial\n")
+    os.makedirs(out_dir, exist_ok=True)
+    json.dump(plan, open(os.path.join(out_dir, "plan.json"), "w"))
+    calls, _ = _fake_runner(monkeypatch, {})
+    assert rt.main(_BATCH + ["--resume", out_dir]) == 0
+    assert calls == [2, 3, 4]
+    assert open(os.path.join(out_dir, "_attempts", "trial_002_control_attempt1", "raw.csv")).read() == "partial\n"
+
+
+def test_plan_json_is_never_left_half_written(tmp_path):
+    path = str(tmp_path / "plan.json")
+    rt.save_plan(path, {"a": 1})
+    rt.save_plan(path, {"a": 2})
+    assert json.load(open(path)) == {"a": 2} and not os.path.exists(path + ".tmp")
+
+
 # ── analyze_trials ────────────────────────────────────────────────────────────
 def _write_trial(d, mode, onset_ms, alert_from_ms=None, mag_alarm_from_ms=None, false_alert_ms=None,
                  param=None, n=400, dt=66, effect_lag_ms=0):
@@ -211,3 +415,36 @@ def test_main_trial_controls_write_meta_and_stop(tmp_path):
     assert 7800 <= m["last_ms"] - m["first_ms"] <= 8300
     res = at.score_trial(str(tmp_path))
     assert res is not None and res["mode"] == "drift" and res["phys_false_alarm_packets"] == 0
+
+
+def test_scoring_skips_unfinished_trials_when_there_is_a_plan(tmp_path):
+    root = tmp_path / "batch"
+    _write_trial(str(root / "trial_001_freeze"), "freeze", onset_ms=5000, alert_from_ms=6000)
+    _write_trial(str(root / "trial_002_freeze"), "freeze", onset_ms=5000)             # cut short: no alert yet
+    plan = {"trials": [{"dir": "trial_001_freeze", "status": "done"},
+                       {"dir": "trial_002_freeze", "status": "interrupted"}]}
+    json.dump(plan, open(root / "plan.json", "w"))
+    assert at.unfinished_trials(str(root)) == ["trial_002_freeze"]
+    res = at.load_all(str(root))
+    assert [r["dir"] for r in res] == ["trial_001_freeze"]
+
+
+def test_scoring_without_a_plan_scores_every_trial_folder(tmp_path):
+    root = tmp_path / "batch"
+    _write_trial(str(root / "trial_001_freeze"), "freeze", onset_ms=5000, alert_from_ms=6000)
+    _write_trial(str(root / "trial_002_freeze"), "freeze", onset_ms=5000)
+    assert at.unfinished_trials(str(root)) == [] and len(at.load_all(str(root))) == 2
+
+
+def test_scorer_mentions_skipped_trials_and_ignores_attempt_folders(tmp_path, capsys):
+    root = tmp_path / "batch"
+    _write_trial(str(root / "trial_001_freeze"), "freeze", onset_ms=5000, alert_from_ms=6000)
+    _write_trial(str(root / "trial_002_freeze"), "freeze", onset_ms=5000)
+    _write_trial(str(root / "_attempts" / "trial_003_freeze_attempt1"), "freeze", onset_ms=5000)
+    plan = {"trials": [{"dir": "trial_001_freeze", "status": "done"},
+                       {"dir": "trial_002_freeze", "status": "interrupted"}]}
+    json.dump(plan, open(root / "plan.json", "w"))
+    assert at.main([str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "1 unfinished trial(s) are not scored" in out and "trial_002_freeze" in out
+    assert len(at.load_all(str(root))) == 1

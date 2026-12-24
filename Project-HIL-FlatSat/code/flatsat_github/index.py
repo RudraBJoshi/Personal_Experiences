@@ -56,6 +56,7 @@ class Config:
     baseline_file: str = "baseline.json"
     baseline_runs: int = 25
     baseline_far: float = 0.01      # false alarms per recorded run the tuned CUSUM may produce
+    swap_min: float = 30.0          # battery swap point every N minutes in trial batches (0 = never)
     color: bool = True
     splash: bool = True
 
@@ -73,6 +74,8 @@ SETTINGS = [
     ("baseline_runs", "Baseline runs to record", int, lambda v: 1 <= v <= 100, "20+ needed for CUSUM"),
     ("baseline_far", "Tuning: false alarms per run (0.001-0.2)", float, lambda v: 0.001 <= v <= 0.2,
      "0.01 = about one clean run in 100 alarms"),
+    ("swap_min", "Battery swap point every N min in trial batches (0 = never)", float,
+     lambda v: 0.0 <= v <= 240.0, "0-240, 30 normally"),
     ("color", "Colors (1 = on, 0 = off)", lambda s: s.strip().lower() in ("1", "true", "yes", "on"),
      lambda v: True, "1 or 0"),
     ("splash", "Show the logo at startup (1 = on, 0 = off)", lambda s: s.strip().lower() in ("1", "true", "yes", "on"),
@@ -255,25 +258,98 @@ def _ask_count(t: "Terminus", what: str, default: int, hi: int = 50) -> Optional
     return n
 
 
-def trials_cmd(cfg: Config, per_cell: int, attacks: bool) -> List[str]:
+def trials_cmd(cfg: Config, per_cell: int, attacks: bool, resume: Optional[str] = None,
+               extra: Optional[List[str]] = None) -> List[str]:
     cmd = py("run_trials.py", "--tel-port", cfg.tel_port, "--motor-port", cfg.motor_port, "--baud", cfg.baud,
              "--rate", cfg.rate_hz, "--spin", cfg.spin_dps, "--mag-settle", cfg.mag_settle_s,
              "--mag-autocal", cfg.mag_autocal_s, "--baseline", cfg.baseline_file, "--per-cell", per_cell)
+    if resume:
+        cmd += ["--resume", resume]
+    if cfg.swap_min > 0:
+        cmd += ["--swap-min", f"{cfg.swap_min:g}"]
+    if extra:
+        cmd += [str(x) for x in extra]
     return cmd + (["--src-approved"] if attacks else ["--control-only"])
 
 
+def unfinished_batch(root: str = HERE, attacks: bool = True):
+    """The newest real-rig batch of this kind (attack or clean) that still has trials to run, as
+    (folder, trials done, trials total, trials cut short), or None.  Simulated batches are ignored."""
+    for d in reversed(trial_batches(root)):
+        try:
+            plan = json.load(open(os.path.join(d, "plan.json")))
+            trials = plan["trials"]
+            if plan.get("simulate") or (any(x["mode"] != "none" for x in trials) != attacks):
+                continue
+            left = [x for x in trials if x["status"] != "done"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if left:
+            cut = sum(1 for x in trials if x["status"] in ("interrupted", "running", "failed"))
+            return d, len(trials) - len(left), len(trials), cut
+        return None            # the newest batch of this kind is finished: nothing to resume
+    return None
+
+
+def _offer_resume(t: "Terminus", attacks: bool) -> Optional[List[str]]:
+    found = unfinished_batch(HERE, attacks)
+    if not found:
+        return None
+    folder, done, total, cut = found
+    t.say(f"{C.YELLOW}Unfinished batch: {os.path.basename(folder)}  -  {done} of {total} trials done"
+          f"{f', {cut} cut short (kept, not scored)' if cut else ''}.{C.RESET}")
+    if t.ask("Resume it? [Y/n] (n = start a new batch): ").strip().lower() in ("", "y", "yes"):
+        return trials_cmd(t.cfg, 1, attacks, resume=folder)
+    t.say(f"{C.DIM}Starting a new batch. The unfinished one stays in logs/ and is offered again next time.{C.RESET}")
+    return None
+
+
 def _trials_clean(t: "Terminus"):
+    cmd = _offer_resume(t, attacks=False)
+    if cmd:
+        return cmd
     n = _ask_count(t, "Clean runs", 5)
     return None if n is None else trials_cmd(t.cfg, n, attacks=False)
 
 
 def _trials_attack(t: "Terminus"):
+    cmd = _offer_resume(t, attacks=True)
+    if cmd:
+        return cmd
     n = _ask_count(t, "Trials", 5, hi=30)
     if n is None:
         return None
     t.say(f"{C.DIM}8 settings x {n} = {8 * n} runs, about {8 * n * 1.5:.0f} min. Ctrl+C stops safely; "
           f"finish later with --resume.{C.RESET}")
+    if t.cfg.swap_min > 0:
+        t.say(f"{C.DIM}Battery swap points every {t.cfg.swap_min:g} min (the run pauses and waits for Enter). "
+              f"Start with a fresh battery.{C.RESET}")
     return trials_cmd(t.cfg, n, attacks=True)
+
+
+CDRIFT_RATES = (0.25, 0.5, 1.0, 2.0, 5.0)     # deg/s of attitude drift the smart attacker adds
+CDRIFT_ATTACK_S = 45.0                          # the slow rates need longer to show up than the default 30 s
+
+
+def _trials_cdrift(t: "Terminus"):
+    """Smart-attacker drift: the attitude drifts but the gyro is kept consistent with it, so the physics detector
+    cannot see it by design; only the independent mag-vs-gyro check can."""
+    cmd = _offer_resume(t, attacks=True)
+    if cmd:
+        return cmd
+    n = _ask_count(t, "Trials per rate", 4, hi=30)
+    if n is None:
+        return None
+    total = len(CDRIFT_RATES) * n
+    rates = " ".join(f"{r:g}" for r in CDRIFT_RATES)
+    t.say(f"{C.DIM}{len(CDRIFT_RATES)} rates ({rates} deg/s) x {n} = {total} runs, about {total * 1.8:.0f} min. "
+          f"Only the mag-vs-gyro check can see these. Ctrl+C stops safely; finish later with --resume.{C.RESET}")
+    if t.cfg.swap_min > 0:
+        t.say(f"{C.DIM}Battery swap points every {t.cfg.swap_min:g} min. Connect the new battery with the plate "
+              f"still and wait for the LED before pressing Enter.{C.RESET}")
+    return trials_cmd(t.cfg, n, attacks=True,
+                      extra=["--consistent-drift-rates", *[f"{r:g}" for r in CDRIFT_RATES],
+                             "--cdrift-only", "--attack-s", f"{CDRIFT_ATTACK_S:g}"])
 
 
 def _trials_score(t: "Terminus"):
@@ -309,6 +385,8 @@ ACTIONS: List[Action] = [
     Action("9", "Plot a characterization folder", "DATA", _plot, hardware=False, needs="plot_characterization.py"),
     Action("f", "Clean-run trials  (false-alarm baseline)", "TRIALS", _trials_clean, needs="run_trials.py"),
     Action("g", "Attack trial batch  (freeze / drift / replay)", "TRIALS", _trials_attack, needs="run_trials.py",
+           warn=TRIAL_WARN),
+    Action("j", "Smart-attacker drift trials  (gyro kept consistent)", "TRIALS", _trials_cdrift, needs="run_trials.py",
            warn=TRIAL_WARN),
     Action("h", "Score the latest trial batch", "TRIALS", _trials_score, hardware=False, needs="analyze_trials.py"),
     Action("i", "Mount calibration  (turn the plate by hand)", "CALIBRATION",

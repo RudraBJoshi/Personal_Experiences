@@ -84,7 +84,8 @@ def score_trial(trial_dir: str) -> Optional[dict]:
                 break
     dur_s = (t[-1] - t[0]) / 1000.0
     out = {"dir": os.path.basename(trial_dir), "mode": mode,
-           "param": params.get("drift_rate_deg_s") if mode == "drift" else params.get("replay_window") if mode == "replay" else None,
+           "param": (params.get("drift_rate_deg_s") if mode in ("drift", "drift_consistent")
+                     else params.get("replay_window") if mode == "replay" else None),
            "onset_ms": onset, "effect_ms": first_eff, "duration_s": dur_s, "packets": len(rows)}
     # physics detector
     clean_end = (first_eff if first_eff is not None else (t[-1] + 1))
@@ -126,6 +127,8 @@ def cell_key(r: dict) -> str:
         return "freeze"
     if m == "drift":
         return f"drift_{p:g}dps"
+    if m == "drift_consistent":
+        return f"cdrift_{p:g}dps"
     return f"replay_w{int(p)}"
 
 
@@ -192,8 +195,22 @@ def fmt_table(summary: List[dict]) -> str:
     return "\n".join(lines)
 
 
+def unfinished_trials(root: str) -> List[str]:
+    """Trial folders that run_trials.py did not finish (interrupted, failed, running, pending) according to
+    plan.json.  Empty when there is no plan.json (a hand-made folder of trial_*/ dirs: everything is scored)."""
+    try:
+        plan = json.load(open(os.path.join(root, "plan.json")))
+        return sorted(t["dir"] for t in plan["trials"] if t.get("status") != "done")
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def load_all(root: str) -> List[dict]:
-    dirs = sorted(d for d in glob.glob(os.path.join(root, "trial_*")) if os.path.isdir(d))
+    """Scores the finished trials.  With a plan.json only trials marked 'done' count: a trial that was stopped
+    with Ctrl+C or failed still has a meta.json and raw.csv, and a truncated run would be scored as a miss."""
+    skip = set(unfinished_trials(root))
+    dirs = sorted(d for d in glob.glob(os.path.join(root, "trial_*"))
+                  if os.path.isdir(d) and os.path.basename(d) not in skip)
     if not dirs and os.path.exists(os.path.join(root, "raw.csv")):
         dirs = [root]
     results = []
@@ -211,6 +228,10 @@ def main(argv=None) -> int:
     ap.add_argument("--json", help="write the per-cell summary here")
     args = ap.parse_args(argv)
     results = load_all(args.root)
+    skipped = [d for d in unfinished_trials(args.root) if os.path.isdir(os.path.join(args.root, d))]
+    if skipped:
+        print(f"NOTE: {len(skipped)} unfinished trial(s) are not scored (interrupted/failed/not done): "
+              f"{', '.join(skipped[:6])}{' ...' if len(skipped) > 6 else ''}")
     if not results:
         print("No scored trials found under", args.root)
         return 1

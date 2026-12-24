@@ -318,14 +318,14 @@ class FlatSatPipeline:
                 GYRO_OFFSET,
                 f"the stopped plate reads {r.bias_dps:.1f} dps (mostly on the {r.dominant_axis} axis; scatter only "
                 f"{r.noise_dps:.2f} dps over {r.n} samples). A {self._spin_dps:g} dps spin would show up as "
-                f"about {self._spin_dps - r.bias_dps:.1f} dps")
+                f"about {self._spin_dps - r.bias_dps:.1f} dps. The limit is {gyrorest.DEFAULT_LIMIT_DPS:g} dps")
         if r.verdict == gyrorest.MOVING:
             log.warning(f"Gyro rest check skipped: the plate was not still ({r.bias_dps:.1f} dps mean, "
                         f"{r.noise_dps:.1f} dps scatter). Leave it alone while TERMINUS starts.")
         elif r.verdict == gyrorest.TOO_FEW:
             log.warning("Gyro rest check skipped: too few packets arrived.")
         else:
-            log.info(f"Gyro zero point OK: {r.bias_dps:.2f} dps on the stopped plate (limit 3).")
+            log.info(f"Gyro zero point OK: {r.bias_dps:.2f} dps on the stopped plate (limit {gyrorest.DEFAULT_LIMIT_DPS:g}).")
 
     def _start_spin(self):
         if self._spin_dps is None:
@@ -534,7 +534,7 @@ def main():
     parser.add_argument("--baud",     default=9600, type=int, help="Baud rate (confirmed working: 9600 for HC-05)")
     parser.add_argument("--rate",     default=15, type=int, help="Packet rate Hz (bandwidth-limited to ~20Hz at 9600 baud)")
     parser.add_argument("--motion",   default="spin_z", help="Simulator motion profile (ignored with --port)")
-    parser.add_argument("--attack",   default="none",   choices=["none","freeze","drift","replay"])
+    parser.add_argument("--attack",   default="none",   choices=["none","freeze","drift","drift_consistent","replay"])
     parser.add_argument("--mount",    default=None,
                         help="IMU mount calibration JSON (default: ./mount_calibration.json if present)")
     parser.add_argument("--mag-check", default=None, metavar="BASELINE.json",
@@ -560,7 +560,7 @@ def main():
     parser.add_argument("--duration", default=None, type=float, metavar="S",
                         help="stop after S seconds of the main loop (default: run until Ctrl+C)")
     parser.add_argument("--drift-rate", default=None, type=float, metavar="DEG_S",
-                        help="drift attack rate in deg/s (default 2)")
+                        help="drift / drift_consistent attack rate in deg/s (default 2)")
     parser.add_argument("--replay-window", default=None, type=int, metavar="N",
                         help="replay attack: packets recorded before the loop starts (default 200)")
     parser.add_argument("--trial-meta", default=None, metavar="FILE.json",
